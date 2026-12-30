@@ -1,12 +1,8 @@
+<p align="center"><img src="media/logo.svg" width="150" alt="Crashtest logo: a splash of red blood."></p>
+
 <h1 align="center">Crashtest</h1>
 
 <p align="center">Tries hard to break your website, browser game or Roblox game. A skill for Claude Code.</p>
-
-<p align="center">
-  <img src="media/aufprall.gif" width="900" alt="A Crashtest report opens: the score 50 races into a wall, splinters and stays crumpled. Verdict: heavily damaged.">
-</p>
-
-<p align="center"><sub>Real report for the deliberately broken page in <a href="test/kaputt.html">test/kaputt.html</a>. The worse the project, the more crumpled the number.</sub></p>
 
 Crashtest behaves like the worst user you will ever have. It gives your project 0 to 100 points and lists every failure with the steps to repeat it. Claude then reads your code and adds the cause and the fix.
 
@@ -56,6 +52,8 @@ It stops first if the test could overwrite real player data.
 ## The report
 
 <img src="media/funde.png" width="900" alt="Two findings from the report, each with steps to repeat it on the left and cause and fix on the right.">
+
+The score is written in blood: the worse the project, the more of it. At 100 points there is none. The picture shows the real report for the deliberately broken page in [test/kaputt.html](test/kaputt.html).
 
 One HTML file. Run it again after fixing and it shows what is gone and what is new.
 

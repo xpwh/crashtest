@@ -83,7 +83,7 @@ const PROBE = `(() => {
   const tick = (now) => { if (last) ct.frames.push(now - last); last = now; requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
   ${opt.zeigen ? `ct.hit = (x, y) => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true');
-    el.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:44px;height:44px;border-radius:50%;border:3px solid #111;background:conic-gradient(#111 25%,#ffd500 0 50%,#111 0 75%,#ffd500 0);left:' + (x - 25) + 'px;top:' + (y - 25) + 'px';
+    el.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:44px;height:44px;border-radius:50%;border:3px solid #fff;background:#c20f1c;left:' + (x - 25) + 'px;top:' + (y - 25) + 'px';
     document.documentElement.append(el); el.animate([{ transform: 'scale(2.6) rotate(-90deg)' }, { transform: 'scale(.8)', offset: .35 }, { transform: 'scale(1)', opacity: 1, offset: .6 }, { transform: 'scale(1.5)', opacity: 0 }], 520).onfinish = () => el.remove(); };` : 'ct.hit = () => {};'}
 })()`;
 
@@ -103,7 +103,7 @@ async function visit(link = url.href, rest = 300) {
   const { loaderId, errorText } = await chrome.send('Page.navigate', { url: link }, 20000);
   if (loaderId && !errorText) await Promise.race([load, sleep(15000)]); // ein Sprung zur Raute lädt nichts
   await sleep(rest);
-  if (opt.zeigen) await chrome.evaluate(`(() => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true'); el.textContent = ${JSON.stringify(`CRASHTEST  ${TESTS[phase]?.[0] ?? ''}`)}; el.style.cssText = 'position:fixed;z-index:2147483647;left:0;bottom:0;pointer-events:none;padding:10px 18px;font:700 20px Bahnschrift,sans-serif;background:#111;color:#ffd400'; document.documentElement.append(el); })()`);
+  if (opt.zeigen) await chrome.evaluate(`(() => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true'); el.textContent = ${JSON.stringify(`CRASHTEST  ${TESTS[phase]?.[0] ?? ''}`)}; el.style.cssText = 'position:fixed;z-index:2147483647;left:0;bottom:0;pointer-events:none;padding:10px 18px;font:700 20px Bahnschrift,sans-serif;background:#a90d17;color:#fff'; document.documentElement.append(el); })()`);
 }
 async function open({ clean = true } = {}) {
   trail = [];
