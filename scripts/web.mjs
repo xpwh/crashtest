@@ -1,0 +1,629 @@
+#!/usr/bin/env node
+// Stresstest für Websites und Browserspiele: node web.mjs <URL oder Datei> [Optionen], siehe SKILL.md.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
+import { parseArgs } from 'node:util';
+import { Frozen, openChrome, sleep } from './chrome.mjs';
+
+const { values: opt, positionals: [target] } = parseArgs({ allowPositionals: true, options: {
+  'eigene-seite': { type: 'boolean' }, schreiben: { type: 'boolean' }, zeigen: { type: 'boolean' }, start: { type: 'string' },
+  krass: { type: 'boolean' }, arbeiter: { type: 'string' }, platz: { type: 'string', default: '0' },
+  seed: { type: 'string', default: '1' }, sekunden: { type: 'string' }, nur: { type: 'string' }, out: { type: 'string', default: 'crashtest-bericht' } } });
+const stop = (text) => { console.error(`crashtest: ${text}`); process.exit(2); };
+if (!target) stop('Aufruf: web.mjs <URL oder Datei> [--krass] [--zeigen] [--nur klicks,formulare] [--seed 1] [--sekunden 15] [--start "<js>"] [--eigene-seite] [--schreiben]');
+const url = /^https?:/.test(target) ? new URL(target) : pathToFileURL(resolve(target));
+const isFile = url.protocol === 'file:';
+if (isFile && !existsSync(resolve(target))) stop(`${target} gibt es nicht`);
+const local = isFile || /^(localhost|127\.0\.0\.1|\[::1\]|.+\.localhost)$/.test(url.hostname);
+if (!local && !opt['eigene-seite']) stop(`${url.hostname} ist nicht lokal. Nur testen, was dem Nutzer gehört. Nach seiner Bestätigung mit --eigene-seite starten.`);
+const seconds = Number(opt.sekunden ?? (opt.krass ? 60 : 15));
+if (!(seconds > 0 && seconds <= 600)) stop('--sekunden muss zwischen 1 und 600 liegen');
+
+const RISKY = /lösch|delete|remove|bezahl|\bpay|kauf|\bbuy|checkout|bestell|\border|abmeld|log ?out|sign ?out|publish|veröffentlich|kündig|subscri|überweis|transfer|spende|donate/i;
+const HOLD = 400; // Schreibende Anfragen hängen kurz, sonst sieht ein korrekt gesperrter Knopf wie ein Doppelversand aus.
+const report = { art: 'web', ziel: url.href, datum: new Date().toISOString(), seed: Number(opt.seed), tests: [], werte: [], funde: [], blockiert: [] };
+let out = opt.arbeiter && opt.out;
+for (let i = 1; !out; i++) if (!existsSync(join(opt.out, `lauf-${i}`))) out = join(opt.out, `lauf-${i}`);
+mkdirSync(out, { recursive: true });
+
+let phase = '';
+let trail = [];
+let events = [];
+let writes = [];
+let blocked = new Set();
+let left = [];
+let asked = 0;
+let parked = null; // während eines Klickgewitters warten Schreibanfragen hier
+let sabotage = null; // Antwort, die der Tester statt des Servers gibt
+let mute = false; // bei selbst erzeugten Ausfällen zählen nur nicht abgefangene Fehler
+let crashed = false;
+let mainFrame;
+let loaded = () => {};
+let chrome;
+
+const sameSite = (link) => (isFile ? link.startsWith(new URL('.', url).href) : URL.canParse(link) && new URL(link).origin === url.origin);
+const did = (text) => { trail.push(text); if (trail.length > 8) trail.shift(); };
+
+function onEvent(method, p, send) {
+  const quiet = (name, params) => send(name, params).catch(() => {});
+  if (method === 'Page.loadEventFired') loaded();
+  if (method === 'Page.javascriptDialogOpening') quiet('Page.handleJavaScriptDialog', { accept: true });
+  if (method === 'Inspector.targetCrashed') crashed = true;
+  if (method === 'Runtime.exceptionThrown') events.push({ kind: 'fehler', text: p.exceptionDetails.exception?.description ?? `${p.exceptionDetails.text} ${p.exceptionDetails.exception?.value ?? ''}` });
+  if (method === 'Runtime.consoleAPICalled' && p.type === 'error') events.push({ kind: 'konsole', text: p.args.map((arg) => arg.value ?? arg.description).join(' ') });
+  if (method === 'Network.responseReceived' && p.response.status >= 400 && !/favicon/.test(p.response.url)) events.push({ kind: 'netz', status: p.response.status, page: p.type === 'Document' && p.frameId === mainFrame, text: `${p.response.status} ${p.response.url}` });
+  if (method === 'Fetch.requestPaused') {
+    const { requestId, request, resourceType, frameId } = p;
+    const write = !/^(GET|HEAD|OPTIONS)$/.test(request.method);
+    const mine = sameSite(request.url);
+    const leaves = resourceType === 'Document' && frameId === mainFrame && !mine && /^(https?|file):/.test(request.url);
+    const data = resourceType === 'XHR' || resourceType === 'Fetch';
+    if (data) asked++;
+    if (leaves) left.push(request.url);
+    if (sabotage && (sabotage.halten ? write : data)) {
+      if (sabotage.halten) return;
+      if (sabotage.zeit) { setTimeout(() => quiet('Fetch.failRequest', { requestId, errorReason: 'TimedOut' }), 1500); return; }
+      quiet('Fetch.fulfillRequest', { requestId, responseCode: sabotage.status, responseHeaders: [{ name: 'content-type', value: sabotage.typ }, { name: 'access-control-allow-origin', value: '*' }], body: Buffer.from(sabotage.text).toString('base64') });
+      return;
+    }
+    const block = leaves || (write && !opt.schreiben && !(mine && local));
+    if (write) writes.push(`${request.method} ${request.url} ${request.postData ?? ''}`);
+    if (block && write) blocked.add(`${request.method} ${request.url.split('?')[0]}`);
+    const go = () => (block ? quiet('Fetch.failRequest', { requestId, errorReason: 'Aborted' }) : quiet('Fetch.continueRequest', { requestId }));
+    if (write && parked) parked.push(go); else setTimeout(go, write ? HOLD : 0);
+  }
+}
+
+// Läuft vor jedem Seitenaufruf: misst Bildabstände und zeichnet im sichtbaren Modus jeden Treffer.
+const PROBE = `(() => {
+  const ct = window.__ct = { frames: [] }; let last = 0;
+  const tick = (now) => { if (last) ct.frames.push(now - last); last = now; requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  ${opt.zeigen ? `ct.hit = (x, y) => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:44px;height:44px;border-radius:50%;border:3px solid #111;background:conic-gradient(#111 25%,#ffd500 0 50%,#111 0 75%,#ffd500 0);left:' + (x - 25) + 'px;top:' + (y - 25) + 'px';
+    document.documentElement.append(el); el.animate([{ transform: 'scale(2.6) rotate(-90deg)' }, { transform: 'scale(.8)', offset: .35 }, { transform: 'scale(1)', opacity: 1, offset: .6 }, { transform: 'scale(1.5)', opacity: 0 }], 520).onfinish = () => el.remove(); };` : 'ct.hit = () => {};'}
+})()`;
+
+async function boot() {
+  if (chrome) await chrome.close();
+  crashed = false;
+  chrome = await openChrome({ headed: opt.zeigen, place: Number(opt.platz), onEvent });
+  await Promise.all(['Page', 'Runtime', 'Network', 'Inspector'].map((domain) => chrome.send(`${domain}.enable`)));
+  mainFrame = (await chrome.send('Page.getFrameTree')).frameTree.frame.id;
+  await chrome.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  await chrome.send('Browser.setDownloadBehavior', { behavior: 'deny' });
+  await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: PROBE });
+}
+const size = (width, height) => chrome.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+async function visit(link = url.href, rest = 300) {
+  const load = new Promise((done) => { loaded = done; });
+  const { loaderId, errorText } = await chrome.send('Page.navigate', { url: link }, 20000);
+  if (loaderId && !errorText) await Promise.race([load, sleep(15000)]); // ein Sprung zur Raute lädt nichts
+  await sleep(rest);
+  if (opt.zeigen) await chrome.evaluate(`(() => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true'); el.textContent = ${JSON.stringify(`CRASHTEST  ${TESTS[phase]?.[0] ?? ''}`)}; el.style.cssText = 'position:fixed;z-index:2147483647;left:0;bottom:0;pointer-events:none;padding:10px 18px;font:700 20px Bahnschrift,sans-serif;background:#111;color:#ffd400'; document.documentElement.append(el); })()`);
+}
+async function open({ clean = true } = {}) {
+  trail = [];
+  await visit(url.href, clean ? 0 : 300);
+  if (clean) { await chrome.evaluate('try { localStorage.clear(); sessionStorage.clear(); } catch {} 1'); await visit(); }
+  if (opt.start) { await chrome.evaluate(`(async () => { ${opt.start} })()`); await sleep(500); }
+  did('Seite öffnen');
+}
+
+async function shot(id) {
+  const name = `bild-${id}.jpg`;
+  try {
+    const { data } = await chrome.send('Page.captureScreenshot', { format: 'jpeg', quality: 70 }, 5000);
+    if (data) { writeFileSync(join(out, name), Buffer.from(data, 'base64')); return name; }
+  } catch { /* eingefrorene Seite liefert kein Bild */ }
+}
+async function found(schwere, titel, passiert, { key = titel, beleg = '', sicher = true, bild = true, schritte = [...trail] } = {}) {
+  const id = createHash('sha1').update(key.replace(/\d+/g, '#')).digest('hex').slice(0, 8);
+  const old = report.funde.find((fund) => fund.id === id);
+  if (old) { old.mal++; return; }
+  const fund = { id, test: phase, schwere, sicher, titel, passiert, schritte, beleg: beleg.slice(0, 900), mal: 1, ursache: '', fix: '', datei: '' };
+  fund.bild = bild ? await shot(id) : undefined;
+  report.funde.push(fund);
+  console.log(`  [${schwere}] ${titel}`);
+}
+
+const SEEN = `(el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })`;
+const isBlank = () => chrome.evaluate(`!document.body || (!document.body.innerText.trim() && !document.body.querySelector('canvas, img, svg, video, iframe, input'))`);
+async function collect() {
+  await sleep(60);
+  if (crashed) throw new Frozen('Tab abgestürzt');
+  const list = events; events = [];
+  for (const { kind, text, status, page } of list) {
+    if (mute && kind !== 'fehler') continue;
+    const line = text.split('\n')[0].slice(0, 160);
+    if (kind === 'fehler') {
+      const blank = await isBlank();
+      await found(blank ? 'kritisch' : 'hoch', line, blank ? 'Ein Fehler im Code hat die Seite komplett geleert.' : 'Ein Fehler im Code wurde nirgends abgefangen. Alles, was danach laufen sollte, fällt aus.', { beleg: text });
+    } else if (kind === 'konsole') await found('niedrig', `Konsole: ${line}`, 'Die Seite meldet selbst einen Fehler in der Konsole.', { beleg: text, sicher: false });
+    else if (page) await found('hoch', `Link führt auf Fehlerseite ${status}: ${decodeURI(new URL(text.slice(4)).pathname)}`, 'Ein Link auf der Seite endet auf einer Fehlerseite.', { key: text, beleg: text });
+    else await found(status >= 500 ? 'hoch' : 'mittel', `Anfrage scheitert mit ${status}`, status >= 500 ? 'Der Server ist an einer Anfrage gescheitert.' : 'Die Seite fragt etwas an, das der Server ablehnt oder nicht hat.', { key: text.split('?')[0], beleg: text, sicher: status >= 500 || status === 404 });
+  }
+}
+
+// Platzhalter wie „undefined“ oder „NaN“ im sichtbaren Text verraten kaputte Daten, auch wenn kein Fehler fliegt.
+async function inspect(what) {
+  await collect();
+  if (await isBlank()) await found('kritisch', `Leere Seite: ${what}`, 'Danach ist nichts mehr zu sehen. Der Nutzer kommt nur durch Neuladen weiter, wenn überhaupt.');
+  const junk = await chrome.evaluate(`(() => { const text = document.body?.innerText ?? ''; const hit = /\\[object \\w+\\]|\\bundefined\\b|\\bNaN\\b|Invalid Date|\\bInfinity\\b/.exec(text); return hit && { word: hit[0], near: text.slice(Math.max(0, hit.index - 50), hit.index + 60) }; })()`);
+  if (junk) await found('mittel', `Auf der Seite steht „${junk.word}“`, 'Der Nutzer sieht einen Platzhalter aus dem Code statt eines echten Werts.', { beleg: junk.near, sicher: false });
+}
+async function press(limit = 8) {
+  for (const { path, name, href } of (await targets()).filter((entry) => !entry.href && (local || !RISKY.test(entry.name))).slice(0, limit)) {
+    const spot = await locate(path);
+    if (spot) { did(`„${name}“ anklicken`); await click(spot.x, spot.y); await sleep(120); }
+  }
+}
+// Skript, das nur für einen Test vor der Seite läuft.
+async function withScript(source, run) {
+  const { identifier } = await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source });
+  try { return await run(); } finally { await chrome.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {}); }
+}
+
+const wide = (width) => chrome.evaluate(`(() => {
+  if (document.documentElement.scrollWidth <= ${width + 1}) return [];
+  const scrolls = (el) => { for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) if (getComputedStyle(up).overflowX !== 'visible') return true; return false; };
+  const names = [...document.body.querySelectorAll('*')].filter((el) => (${SEEN})(el) && !scrolls(el) && el.getBoundingClientRect().right > ${width + 1})
+    .slice(-3).map((el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList[0] ? '.' + el.classList[0] : ''));
+  return names.length ? names : ['Text ohne Umbruch'];
+})()`);
+
+const targets = () => chrome.evaluate(`(() => {
+  const path = (el) => { const parts = []; for (; el && el !== document.documentElement; el = el.parentElement) parts.unshift(el.tagName.toLowerCase() + ':nth-child(' + ([...el.parentElement.children].indexOf(el) + 1) + ')'); return 'html > ' + parts.join(' > '); };
+  return [...document.querySelectorAll('button, a[href], [role=button], [onclick], summary, input:is([type=button], [type=submit], [type=checkbox], [type=radio])')].filter(${SEEN})
+    .map((el) => ({ path: path(el), name: (el.innerText || el.getAttribute('aria-label') || el.value || el.title || el.tagName).trim().replace(/\\s+/g, ' ').slice(0, 50), href: el.href || '', submit: !!el.form && el.type === 'submit' }));
+})()`);
+const locate = (path) => chrome.evaluate(`(() => {
+  const el = document.querySelector(${JSON.stringify(path)}); if (!el) return null;
+  el.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const box = el.getBoundingClientRect(); const x = box.x + box.width / 2; const y = box.y + box.height / 2; const top = document.elementFromPoint(x, y);
+  return top && (el.contains(top) || top.contains(el)) ? { x, y } : null;
+})()`);
+const mouse = (type, x, y, extra = {}) => chrome.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...extra });
+async function click(x, y, times = 1) {
+  await chrome.evaluate(`window.__ct?.hit(${x}, ${y}); 1`);
+  for (let i = 0; i < times; i++) { await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y); if (times > 1) await sleep(25); }
+}
+const KEYS = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Escape: 27, Enter: 13, Tab: 9, ' ': 32, w: 87, a: 65, s: 83, d: 68, e: 69, r: 82 };
+async function key(name, hold = 0) {
+  const text = name === 'Enter' ? '\r' : name.length === 1 ? name : undefined;
+  const base = { key: name, code: name === ' ' ? 'Space' : name.length === 1 ? `Key${name.toUpperCase()}` : name, windowsVirtualKeyCode: KEYS[name] };
+  await chrome.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...base });
+  if (hold) await sleep(hold);
+  await chrome.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+}
+
+function random(seed) { // mulberry32: gleicher Seed, gleicher Ablauf
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+// Ohne roam bleibt der Affe auf der Startseite, sonst misst ein Test plötzlich eine andere.
+async function monkey(steps, seed, until = Infinity, roam = false) {
+  const rand = random(seed);
+  const names = Object.keys(KEYS);
+  let i = 0;
+  for (; i < steps && Date.now() < until; i++) {
+    const x = Math.floor(rand() * 1280); const y = Math.floor(rand() * 800); const dice = rand(); const pick = names[Math.floor(rand() * names.length)];
+    if (dice < 0.5) {
+      const spot = await chrome.evaluate(`(() => { const el = document.elementFromPoint(${x}, ${y})?.closest('a, button, input, [role=button], [onclick]'); if (${!roam} && el?.closest('a[href]')) return null; return el ? (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 40) || el.tagName : ''; })()`);
+      if (spot === null || (!local && RISKY.test(spot))) continue;
+      did(`Klick auf ${spot ? `„${spot}“` : 'die Fläche'} bei ${x},${y}`);
+      await click(x, y);
+    } else if (dice < 0.8) { did(`Taste ${pick === ' ' ? 'Leertaste' : pick}`); await key(pick, rand() < 0.3 ? 120 : 0); }
+    else if (dice < 0.9) { did(`Ziehen ab ${x},${y}`); await mouse('mousePressed', x, y); await mouse('mouseMoved', 1280 - x, 800 - y, { buttons: 1 }); await mouse('mouseReleased', 1280 - x, 800 - y); }
+    else await mouse('mouseWheel', x, y, { deltaX: 0, deltaY: rand() < 0.5 ? -600 : 600 });
+    if (i % 5 === 0) await collect();
+    if (roam && i % 25 === 24 && await chrome.evaluate('location.pathname') !== url.pathname) { did('Zurück zur Startseite'); await visit(); }
+  }
+  await collect();
+  return i;
+}
+async function frames() {
+  const list = await chrome.evaluate('window.__ct?.frames.splice(0) ?? []');
+  const sorted = [...list].sort((a, b) => a - b);
+  return { count: list.length, fps: Math.round(1000 / (sorted[Math.floor(sorted.length / 2)] || 16.7)), worst: Math.round(sorted.at(-1) ?? 0) };
+}
+const value = (name, wert) => report.werte.push({ name, wert: String(wert) });
+
+const TESTS = {
+  laden: ['Laden', async () => {
+    const begin = Date.now();
+    await open({ clean: false });
+    await collect();
+    const ms = await chrome.evaluate(`Math.round(performance.getEntriesByType('navigation')[0]?.loadEventEnd ?? 0)`) || Date.now() - begin;
+    value('Ladezeit', `${ms} ms`);
+    await inspect('direkt nach dem Laden');
+    if (ms > 4000) await found('mittel', 'Die Seite lädt zu langsam', `Bis alles geladen war, vergingen ${ms} ms.`, { bild: false });
+  }],
+  breiten: ['Bildschirmbreiten', async () => {
+    await open();
+    for (const width of [320, 390, 768, 1440]) {
+      await size(width, 800); await sleep(200);
+      const names = await wide(width);
+      if (names.length) await found(width < 500 ? 'mittel' : 'niedrig', `Bei ${width} px ragt etwas aus dem Bildschirm`, 'Die Seite lässt sich seitlich verschieben, Inhalt liegt außerhalb.', { key: `breite ${names.join()}`, beleg: names.join('\n'), schritte: ['Seite öffnen', `Fenster auf ${width} px Breite stellen`] });
+    }
+    await collect();
+  }],
+  klicks: ['Klickgewitter', async () => {
+    await open();
+    const all = await targets();
+    const list = all.filter(({ name, href }) => (!href || sameSite(href)) && (local || !RISKY.test(name))).slice(0, 40);
+    let hit = 0;
+    const missed = [];
+    for (const { path, name, href, submit } of list) {
+      if (await chrome.evaluate('location.href.split("#")[0]') !== url.href.split('#')[0]) await open({ clean: false });
+      const spot = await locate(path);
+      if (!spot) { missed.push(name); continue; }
+      hit++; trail = ['Seite öffnen']; writes = [];
+      did(`„${name}“ ${href ? 'anklicken' : '6-mal schnell hintereinander anklicken'}`);
+      parked = [];
+      try { await click(spot.x, spot.y, href ? 1 : 6); await sleep(80); } finally { const list = parked; parked = null; list.forEach((go) => go()); }
+      await sleep(href ? 500 : HOLD + 100);
+      const counts = writes.reduce((map, line) => map.set(line, (map.get(line) ?? 0) + 1), new Map());
+      for (const [line, times] of counts) if (times > 1) await found(submit ? 'hoch' : 'mittel', `„${name}“ sendet mehrfach`, `Schnelles Klicken hat dieselbe Anfrage ${times}-mal abgeschickt. Bei Bestellungen oder Beiträgen entstehen so Doppelte.`, { key: `doppelt ${name}`, beleg: line, sicher: submit });
+      await collect();
+    }
+    return `${hit} von ${all.length} Elementen${missed.length ? `, nicht erreichbar: ${missed.slice(0, 5).join(', ')}` : ''}`;
+  }],
+  formulare: ['Böse Eingaben', async () => {
+    await open();
+    const FIELDS = `[...document.querySelectorAll('input:not([type=hidden], [type=button], [type=submit], [type=checkbox], [type=radio], [type=file], [type=range], [type=color]), textarea')].filter(${SEEN}).filter((el) => !el.disabled && !el.readOnly)`;
+    const groups = await chrome.evaluate(`(() => { const forms = [...document.forms]; return [...new Set((${FIELDS}).map((el) => forms.indexOf(el.form)))].map((form) => ({ form, name: form < 0 ? '' : [...forms[form].querySelectorAll('button, [type=submit]')].map((el) => el.innerText || el.value).join(' ') })); })()`);
+    const usable = groups.filter(({ name }) => local || !RISKY.test(name)).slice(0, 6);
+    if (!usable.length) return { offen: 'keine Eingabefelder gefunden' };
+    const evil = { 'alles leer': '', '3000 Zeichen ohne Leerzeichen': 'W'.repeat(3000), 'Emoji, Arabisch und Steuerzeichen': '👩‍👩‍👧‍👦\u202eمرحبا\u0000Z̷̢̛͓a̸l̶g̵o', 'HTML mit Skript': '<img src=data:, onerror="window.__crashtest=1">', 'Datenbank-Zeichen': `'"; -- \\ %00 ' OR '1'='1`, Vorlagencode: 'crash{{7*7}}test ${7*7} __proto__' };
+    for (const { form } of usable) for (const [label, text] of Object.entries(evil)) {
+      await size(390, 800); await open();
+      const before = (await wide(390)).length;
+      const count = await chrome.evaluate(`(${FIELDS}).filter((el) => [...document.forms].indexOf(el.form) === ${form}).length`);
+      for (let i = 0; i < Math.min(count, 10); i++) {
+        const type = await chrome.evaluate(`(() => { const el = (${FIELDS}).filter((el) => [...document.forms].indexOf(el.form) === ${form})[${i}]; if (!el) return ''; el.focus(); el.select?.(); return el.type; })()`);
+        const typed = type === 'number' ? { 'alles leer': '', 'HTML mit Skript': '-1' }[label] ?? '9e307' : type === 'email' && text ? 'a@b.de' : text;
+        if (typed) await chrome.send('Input.insertText', { text: typed });
+        else if (type) await chrome.evaluate(`document.execCommand('delete'); 1`);
+      }
+      did(`Alle Felder füllen: ${label}`); did('Enter drücken');
+      await key('Enter'); await sleep(HOLD + 150);
+      await collect();
+      if (await chrome.evaluate('!!window.__crashtest')) await found('kritisch', 'Eingaben werden als Code ausgeführt', 'Eingegebenes HTML landet ungeprüft in der Seite. Wird der Text anderen gezeigt, kann ein Fremder ihre Sitzung übernehmen (XSS).', { beleg: text });
+      if (await chrome.evaluate(`document.body.innerText.includes('crash49test')`)) await found('kritisch', 'Eingaben werden als Vorlage ausgeführt', 'Die Seite rechnet Formeln aus Nutzereingaben aus. Damit lässt sich meist auch fremder Code starten.', { beleg: text });
+      await inspect('nach dem Absenden');
+      if (!before) { const names = await wide(390); if (names.length) await found('mittel', 'Langer Text sprengt das Layout', 'Nach der Eingabe ragt Inhalt auf dem Handy aus dem Bildschirm.', { beleg: names.join('\n') }); }
+    }
+    return `Formulare: ${usable.length}, je ${Object.keys(evil).length} Eingaben`;
+  }],
+  affe: ['Zufallsaffe', async () => {
+    await open();
+    await frames();
+    let steps = 0;
+    const rounds = opt.krass ? 3 : 1;
+    for (let i = 0; i < rounds; i++) steps += await monkey(Infinity, report.seed + i, Date.now() + seconds * 1000 / rounds, true);
+    const { fps, worst, count } = await frames();
+    await inspect('nach Zufallsbedienung');
+    const software = await chrome.evaluate(`(() => { const gl = document.createElement('canvas').getContext('webgl'); const info = gl?.getExtension('WEBGL_debug_renderer_info'); return !gl || /swiftshader|basic render/i.test(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ''); })()`);
+    const canvas = await chrome.evaluate(`!!document.querySelector('canvas')`);
+    if (software && canvas) return `${steps} Aktionen, Bildrate nicht bewertet, weil der Browser hier ohne Grafikkarte zeichnet (mit --zeigen wiederholen)`;
+    if (count > 30) {
+      value('Bildrate unter Last', `${fps} fps`); value('Längster Hänger', `${worst} ms`);
+      if (fps < 40) await found('hoch', 'Die Bildrate bricht ein', `Im Mittel nur ${fps} Bilder pro Sekunde.`, { bild: false });
+      if (worst > 1000) await found('mittel', 'Die Seite hängt kurz', `Für ${worst} ms kam kein neues Bild.`, { bild: false, sicher: false });
+      await chrome.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      await sleep(300); await frames(); await monkey(25, report.seed + 1);
+      const slow = await frames();
+      await chrome.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      if (slow.count > 20) { value('Bildrate auf schwachem Gerät', `${slow.fps} fps`); if (slow.fps < 30 && fps >= 40) await found('mittel', 'Auf schwachen Geräten ruckelt es', `Mit vierfach gebremstem Prozessor bleiben ${slow.fps} Bilder pro Sekunde.`, { bild: false }); }
+    }
+    return `${steps} Aktionen in ${seconds} s`;
+  }],
+  speicher: ['Speicherleck', async () => {
+    await open();
+    const marks = [];
+    for (let round = 0; round < 5; round++) {
+      await monkey(40, report.seed);
+      await chrome.send('HeapProfiler.collectGarbage');
+      const { usedSize } = await chrome.send('Runtime.getHeapUsage');
+      const { jsEventListeners } = await chrome.send('Memory.getDOMCounters');
+      marks.push({ mb: usedSize / 1048576, listeners: jsEventListeners });
+    }
+    const first = marks[1]; const last = marks.at(-1);
+    const grows = (name) => marks.slice(2).every((mark, i) => mark[name] > marks[i + 1][name]);
+    value('Speicher nach 5 Runden', `${last.mb.toFixed(1)} MB`);
+    const line = marks.map(({ mb, listeners }, i) => `Runde ${i + 1}: ${mb.toFixed(1)} MB, ${listeners} Listener`).join('\n');
+    const schritte = ['Seite öffnen', 'Dieselben 40 Aktionen fünfmal wiederholen', 'Speicher nach jeder Runde messen'];
+    if (grows('mb') && last.mb - first.mb > 3) await found('hoch', 'Der Speicher wächst mit jeder Runde', `Von ${first.mb.toFixed(1)} auf ${last.mb.toFixed(1)} MB, ohne wieder zu sinken.`, { beleg: line, sicher: false, bild: false, schritte });
+    else if (grows('listeners') && last.listeners - first.listeners > 20) await found('mittel', 'Event-Listener sammeln sich an', `Von ${first.listeners} auf ${last.listeners}, ohne wieder zu sinken.`, { beleg: line, sicher: false, bild: false, schritte });
+  }],
+  offline: ['Netz weg', async () => {
+    await open();
+    const list = (await targets()).filter(({ href, name }) => !href && (local || !RISKY.test(name))).slice(0, 12);
+    if (!list.length) return { offen: 'keine Knöpfe gefunden' };
+    mute = true;
+    try {
+      await chrome.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      did('Netzverbindung trennen');
+      for (const { path, name } of list) { const spot = await locate(path); if (!spot) continue; did(`„${name}“ anklicken`); await click(spot.x, spot.y); await sleep(200); }
+      await collect();
+    } finally {
+      await chrome.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      events = []; mute = false;
+    }
+    return `${list.length} Knöpfe ohne Verbindung`;
+  }],
+  spielstand: ['Kaputter Spielstand', async () => {
+    await open();
+    for (const { path, href, name } of (await targets()).slice(0, 20)) { const spot = !href && (local || !RISKY.test(name)) && await locate(path); if (spot) await click(spot.x, spot.y); }
+    await monkey(30, report.seed);
+    const saved = await chrome.evaluate('(() => { try { return { ...localStorage }; } catch { return {}; } })()');
+    const keys = Object.keys(saved).slice(0, 6);
+    if (!keys.length) return { offen: 'die Seite speichert nichts in localStorage' };
+    for (const name of keys) for (const bad of ['{kaputt', 'null', '[]', '-1']) {
+      await visit(); events = [];
+      await chrome.evaluate(`localStorage.clear(); Object.entries(${JSON.stringify({ ...saved, [name]: bad })}).forEach(([k, v]) => localStorage.setItem(k, v)); 1`);
+      trail = [`Gespeicherten Wert „${name}“ auf ${bad} setzen`, 'Seite neu laden'];
+      await visit(); await collect();
+      await inspect('kaputter Spielstand');
+    }
+    return `${keys.length} gespeicherte Werte beschädigt`;
+  }],
+  last: ['Viele Besucher', async () => {
+    if (isFile || !local) return { offen: isFile ? 'lokale Datei ohne Server' : 'nur gegen lokale Server erlaubt' };
+    const times = []; let failed = 0; const total = opt.krass ? 2000 : 300; const width = opt.krass ? 100 : 25; let left = total;
+    await Promise.all(Array.from({ length: width }, async () => { while (left-- > 0) { const begin = performance.now(); try { const reply = await fetch(url, { signal: AbortSignal.timeout(10000) }); await reply.arrayBuffer(); if (reply.status >= 500) failed++; } catch { failed++; } times.push(performance.now() - begin); } }));
+    const p95 = Math.round(times.sort((a, b) => a - b)[Math.floor(times.length * 0.95)]);
+    value(`Antwortzeit bei ${width} gleichzeitig`, `${p95} ms (p95)`);
+    trail = [`${total} Aufrufe der Startseite, ${width} gleichzeitig`];
+    if (failed) await found('hoch', 'Der Server verliert Anfragen unter Last', `${failed} von ${total} Aufrufen sind gescheitert.`, { bild: false });
+    if (p95 > 2000) await found('mittel', 'Der Server wird unter Last zäh', `5 % der Aufrufe brauchten länger als ${p95} ms.`, { bild: false });
+    return `${total} Aufrufe`;
+  }],
+  seiten: ['Alle Unterseiten', async () => {
+    const limit = opt.krass ? 150 : 30;
+    const queue = [url.href]; const seen = new Set(queue.map((link) => link.split('#')[0]));
+    let done = 0;
+    for (; queue.length && done < limit; done++) {
+      const link = queue.shift();
+      trail = [`${link} öffnen`];
+      await size(390, 800); await visit(link);
+      await inspect(`Unterseite ${new URL(link).pathname}`);
+      const names = await wide(390);
+      if (names.length) await found('mittel', `${new URL(link).pathname.split('/').pop() || 'Startseite'} ragt am Handy über den Rand`, 'Die Seite lässt sich seitlich verschieben, Inhalt liegt außerhalb.', { key: `breite ${names.join()}`, beleg: names.join('\n') });
+      for (const next of await chrome.evaluate(`[...document.links].map((el) => ({ href: el.href.split('#')[0], name: el.innerText }))`)) {
+        if (!sameSite(next.href) || seen.has(next.href) || /\.(zip|pdf|exe|dmg|mp4|png|jpe?g|svg|csv|xlsx?)$/i.test(next.href) || RISKY.test(next.name + next.href)) continue;
+        seen.add(next.href); queue.push(next.href);
+      }
+    }
+    return `${done} Seiten besucht${queue.length ? `, ${queue.length} weitere nicht` : ''}`;
+  }],
+  adressen: ['Kaputte Adressen', async () => {
+    const html = '<img src=data:, onerror="window.__crashtest=1">';
+    const names = [...new Set([...url.searchParams.keys(), 'q', 's', 'search', 'name', 'id', 'page', 'message', 'error'])];
+    const make = (change) => { const link = new URL(url); change(link); return link.href; };
+    const list = [
+      ['HTML in der Adresse', make((link) => names.forEach((name) => link.searchParams.set(name, html)))],
+      ['HTML hinter der Raute', make((link) => { link.hash = html; })],
+      ['unmögliche Werte', make((link) => names.forEach((name) => link.searchParams.set(name, '-1e999')))],
+      ['fremdes Weiterleitungsziel', make((link) => ['redirect', 'next', 'url', 'return', 'returnTo', 'redirect_uri', 'goto'].forEach((name) => link.searchParams.set(name, 'https://crashtest.invalid/')))],
+      ...(isFile ? [] : [['erfundene Unterseite', new URL('/crashtest-gibt-es-nicht/%F0%9F%92%A5', url).href], ['riesige Adresse', make((link) => link.searchParams.set('q', 'W'.repeat(6000)))]])];
+    for (const [label, link] of list) {
+      trail = [`Adresse mit Unsinn öffnen: ${label}`]; left = [];
+      await visit(link);
+      events = events.filter(({ kind, status }) => kind === 'fehler' || status >= 500);
+      await inspect(label);
+      if (await chrome.evaluate('!!window.__crashtest')) await found('kritisch', 'Ein Link kann fremden Code ausführen', 'Text aus der Adresse landet als Code in der Seite. Ein verschickter Link reicht, um die Sitzung eines Nutzers zu übernehmen (XSS).', { beleg: link });
+      if (left.some((goal) => goal.includes('crashtest.invalid'))) await found('hoch', 'Die Seite leitet auf fremde Adressen weiter', 'Ein Link auf deine Domain kann Nutzer auf eine Betrugsseite schicken.', { beleg: link });
+    }
+    return `${list.length} Adressen`;
+  }],
+  tueren: ['Offene Türen', async () => {
+    if (isFile) return { offen: 'lokale Datei ohne Server' };
+    const get = async (link) => { try { const reply = await fetch(link, { signal: AbortSignal.timeout(8000) }); return reply.ok ? await reply.text() : ''; } catch { return ''; } };
+    const doors = { '.env': /^\s*[A-Z][A-Z0-9_]+\s*=/m, '.env.local': /^\s*[A-Z][A-Z0-9_]+\s*=/m, '.env.production': /^\s*[A-Z][A-Z0-9_]+\s*=/m, '.git/HEAD': /^ref: refs\//, '.git/config': /^\[core\]/m, 'backup.sql': /CREATE TABLE|INSERT INTO/i, 'dump.sql': /CREATE TABLE|INSERT INTO/i };
+    for (const [path, sign] of Object.entries(doors)) {
+      const text = await get(new URL(`/${path}`, url));
+      trail = [`/${path} im Browser aufrufen`];
+      if (sign.test(text) && !/<html/i.test(text)) await found('kritisch', `Jeder kann /${path} lesen`, 'Eine interne Datei liegt offen im Netz. Dort stehen oft Passwörter, Schlüssel oder der ganze Quelltext.', { bild: false, beleg: `/${path} antwortet mit ${text.length} Zeichen. Inhalt hier absichtlich nicht gezeigt.` });
+    }
+    await open();
+    const scripts = (await chrome.evaluate(`[...new Set([...document.scripts].map((el) => el.src).concat(performance.getEntriesByType('resource').map((el) => el.name)))].filter((link) => /\\.m?js(\\?|$)/.test(link))`)).filter(sameSite).slice(0, 60);
+    const keys = { 'Stripe-Geheimschlüssel': /sk_live_\w{16,}/, 'AWS-Schlüssel': /AKIA[0-9A-Z]{16}/, 'privater Schlüssel': /-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'GitHub-Token': /gh[pousr]_\w{36}/, 'KI-Schlüssel': /sk-(ant|proj)-[\w-]{20,}/, 'Discord-Webhook': /discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+/, 'Slack-Token': /xox[bp]-[\w-]{20,}/ };
+    for (const link of [url.href, ...scripts]) {
+      const text = await get(link);
+      trail = [`${link} öffnen`, 'Quelltext durchsuchen'];
+      for (const [name, sign] of Object.entries(keys)) { const hit = sign.exec(text); if (hit) await found('kritisch', `${name} steht im Quelltext`, 'Jeder Besucher kann den Schlüssel auslesen und auf deine Kosten benutzen. Sofort sperren und neu erzeugen.', { bild: false, beleg: `${link}\n${hit[0].slice(0, 8)}… (gekürzt)` }); }
+      for (const token of text.match(/eyJ[\w-]{10,}\.eyJ[\w-]{10,}/g) ?? []) if (/"service_role"/.test(Buffer.from(token.split('.')[1], 'base64url').toString())) await found('kritisch', 'Supabase-Generalschlüssel steht im Quelltext', 'Dieser Schlüssel umgeht alle Zugriffsregeln. Jeder Besucher kann die ganze Datenbank lesen und löschen.', { bild: false, beleg: link });
+    }
+    return `${Object.keys(doors).length} interne Dateien, ${scripts.length + 1} Quelltexte`;
+  }],
+  server: ['Kaputter Server', async () => {
+    asked = 0; await open(); await press();
+    if (!asked) return { offen: 'die Seite fragt keine Daten ab' };
+    const modes = { 'Server meldet Fehler 500': { status: 500, typ: 'application/json', text: '{"error":"kaputt"}' }, 'Server schickt eine HTML-Fehlerseite': { status: 200, typ: 'text/html', text: '<html>Bad Gateway</html>' }, 'Server schickt leere Daten': { status: 200, typ: 'application/json', text: '{}' }, 'Server schickt null': { status: 200, typ: 'application/json', text: 'null' }, 'Server antwortet nicht': { zeit: true } };
+    mute = true;
+    try {
+      for (const [label, mode] of Object.entries(modes)) { sabotage = mode; await open(); did(label); await press(); await sleep(mode.zeit ? 1700 : 150); await inspect(label); }
+    } finally { sabotage = null; mute = false; events = []; }
+    return `${Object.keys(modes).length} Arten von Ausfall`;
+  }],
+  sprung: ['Zeitsprung', () => withScript(`(() => { let off = 0; const now = performance.now.bind(performance), day = Date.now, raf = requestAnimationFrame.bind(window), Real = Date;
+    performance.now = () => now() + off; window.requestAnimationFrame = (run) => raf((time) => run(time + off));
+    window.Date = new Proxy(Real, { construct: (T, args) => (args.length ? new T(...args) : new T(day() + off)), get: (T, key) => (key === 'now' ? () => day() + off : Reflect.get(T, key)) });
+    window.__ctJump = (ms) => { off += ms; document.dispatchEvent(new Event('visibilitychange')); }; })()`, async () => {
+    for (const [label, ms] of [['eine Minute weg', 6e4], ['einen Tag weg', 864e5], ['Uhr eine Stunde zurück', -36e5]]) {
+      await open(); await monkey(10, report.seed);
+      did(`Gerät schläft: ${label}`);
+      await chrome.evaluate(`__ctJump(${ms}); 1`); await sleep(400);
+      await inspect(label); await monkey(10, report.seed + 1);
+    }
+    return '3 Sprünge';
+  })],
+  voll: ['Speicher voll oder verboten', async () => {
+    const ways = { 'Browserspeicher ist voll': `Storage.prototype.setItem = () => { throw new DOMException('Speicher voll', 'QuotaExceededError'); };`, 'Browserspeicher ist verboten': `for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(window, name, { get() { throw new DOMException('Zugriff verboten', 'SecurityError'); } });` };
+    for (const [label, source] of Object.entries(ways)) await withScript(source, async () => { await open(); did(label); await press(12); await inspect(label); });
+    return '2 Ausfälle';
+  }],
+  zurueck: ['Zurück und Neuladen', async () => {
+    await open(); await press(4);
+    for (let i = 0; i < 8; i++) { did('Mitten im Laden neu laden'); await chrome.send('Page.reload'); await sleep(40 * i); }
+    await sleep(800); await inspect('nach schnellem Neuladen');
+    await visit(`${url.href.split('#')[0]}#crashtest`);
+    for (const step of ['back', 'forward', 'back']) { did(step === 'back' ? 'Zurück' : 'Vor'); await chrome.evaluate(`history.${step}(); 1`).catch((error) => { if (error instanceof Frozen) throw error; }); await sleep(350); await press(3); }
+    await inspect('nach Zurück und Vor');
+  }],
+  sturm: ['Ereignissturm', async () => {
+    await open();
+    sabotage = { halten: true };
+    try {
+      did('Jeden Knopf 50-mal im selben Moment auslösen, dazu tausende Tasten- und Größenereignisse');
+      const ms = await chrome.evaluate(`(async () => { const risky = ${local ? '/(?!)/' : RISKY}; const begin = performance.now();
+        const list = [...document.querySelectorAll('button, [role=button], [onclick]')].filter((el) => !risky.test(el.innerText)).slice(0, 30);
+        for (let i = 0; i < 50; i++) for (const el of list) el.click();
+        for (let i = 0; i < 2000; i++) for (const type of ['keydown', 'keyup']) (document.activeElement ?? document).dispatchEvent(new KeyboardEvent(type, { key: ['ArrowLeft', 'ArrowRight', ' ', 'Enter'][i % 4], bubbles: true }));
+        for (let i = 0; i < 400; i++) { dispatchEvent(new Event('resize')); dispatchEvent(new Event('scroll')); dispatchEvent(new Event(i % 2 ? 'blur' : 'focus')); }
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return Math.round(performance.now() - begin); })()`);
+      await inspect('nach dem Ereignissturm');
+      if (ms > 3000) await found('mittel', 'Ein Ereignissturm legt die Seite lahm', `${ms} ms lang ging nichts mehr.`, { sicher: false });
+      const dialogs = await chrome.evaluate(`[...document.querySelectorAll('dialog[open], [role=dialog], [aria-modal=true]')].filter(${SEEN}).length`);
+      if (dialogs > 1) await found('mittel', 'Fenster öffnen sich mehrfach übereinander', `${dialogs} Fenster liegen gleichzeitig auf der Seite.`);
+      return `fertig nach ${ms} ms`;
+    } finally { sabotage = null; }
+  }],
+  finger: ['Handy mit fünf Fingern', async () => {
+    const phone = (width, height) => chrome.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+    await phone(390, 844); await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    try {
+      await open();
+      const real = await chrome.evaluate('innerWidth');
+      if (real > 800) await found('mittel', 'Am Handy ist alles winzig', `Die Seite tut so, als wäre das Handy ${real} px breit. Die Angabe meta viewport fehlt.`, { sicher: true });
+      const small = await chrome.evaluate(`[...document.querySelectorAll('button, [role=button], select, input:not([type=hidden]), a')].filter(${SEEN}).filter((el) => { const box = el.getBoundingClientRect(); return getComputedStyle(el).display !== 'inline' && box.width && Math.min(box.width, box.height) < 24; }).slice(0, 8).map((el) => (el.innerText || el.getAttribute('aria-label') || el.name || el.tagName).trim().slice(0, 40))`);
+      if (small.length) await found('niedrig', 'Knöpfe sind zu klein für Finger', 'Kleiner als 24 px. Man trifft daneben oder den falschen.', { beleg: small.join('\n') });
+      const rand = random(report.seed);
+      const spots = (width, height) => Array.from({ length: 5 }, (_, id) => ({ id, x: Math.floor(rand() * width), y: Math.floor(rand() * height) }));
+      for (let i = 0; i < 24; i++) {
+        const [width, height] = i < 12 ? [390, 844] : [844, 390];
+        if (i === 12) { did('Handy drehen, während Finger aufliegen'); await phone(width, height); }
+        if (!local) { await chrome.send('Input.synthesizeScrollGesture', { x: 180, y: 180, yDistance: i % 2 ? 200 : -200 }); continue; }
+        did('Fünf Finger gleichzeitig auflegen und wischen');
+        await chrome.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: spots(width, height) });
+        await chrome.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: spots(width, height) });
+        await chrome.send('Input.dispatchTouchEvent', { type: i % 3 ? 'touchEnd' : 'touchCancel', touchPoints: [] });
+        if (i % 4 === 0) await collect();
+      }
+      await inspect('nach Mehrfingerbedienung');
+    } finally { await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {}); }
+    return 'Hochformat und Querformat';
+  }],
+  tastatur: ['Nur mit Tastatur', async () => {
+    await open(); await key('Tab');
+    const { count, hidden, mouse: onlyMouse } = await chrome.evaluate(`(() => {
+      document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{transition:none!important;animation:none!important}' }));
+      const label = (el) => (el.innerText || el.getAttribute('aria-label') || el.name || el.tagName).trim().slice(0, 40);
+      const look = (el) => { const s = getComputedStyle(el); return [s.outlineStyle, s.outlineWidth, s.outlineColor, s.boxShadow, s.borderColor, s.backgroundColor, s.color, s.textDecoration, s.transform].join(); };
+      const list = [...document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea, [tabindex="0"]')].filter((el) => !el.disabled && (${SEEN})(el)).slice(0, 60);
+      const hidden = list.filter((el) => { document.activeElement?.blur(); const before = look(el) + (el.parentElement ? look(el.parentElement) : ''); el.focus(); return document.activeElement === el && before === look(el) + (el.parentElement ? look(el.parentElement) : ''); }).map(label);
+      const mouse = [...document.querySelectorAll('[onclick], [role=button]')].filter((el) => (${SEEN})(el) && el.tabIndex < 0 && !el.closest('button, a[href]')).map(label);
+      document.activeElement?.blur(); return { count: list.length, hidden, mouse }; })()`);
+    if (hidden.length) await found('mittel', 'Man sieht nicht, wo die Tastatur gerade ist', `${hidden.length} von ${count} Elementen zeigen den Fokus nicht an.`, { beleg: hidden.slice(0, 12).join('\n'), sicher: false });
+    if (onlyMouse.length) await found('mittel', 'Manches geht nur mit der Maus', 'Diese Elemente sind mit der Tastatur nicht erreichbar.', { beleg: onlyMouse.slice(0, 12).join('\n') });
+    let same = 0; let last = '';
+    for (let i = 0; i < Math.min(count, 40) + 3; i++) {
+      await key('Tab');
+      const spot = await chrome.evaluate(`(() => { const el = document.activeElement; return !el || el === document.body ? '' : [...document.querySelectorAll('*')].indexOf(el) + ' ' + (el.innerText || el.name || el.tagName).slice(0, 40); })()`);
+      same = spot && spot === last ? same + 1 : 0; last = spot;
+      if (same >= 3 && count > 2) { await found('hoch', 'Tastaturfalle', 'Die Tabulatortaste kommt aus einem Element nicht mehr heraus.', { beleg: last }); break; }
+    }
+    await inspect('nach Tastaturbedienung');
+    return `${count} Elemente`;
+  }],
+  grafik: ['Grafikkarte fällt aus', () => withScript(`(() => { const real = HTMLCanvasElement.prototype.getContext; window.__ctGl = new Set(); HTMLCanvasElement.prototype.getContext = function (type, ...rest) { const got = real.call(this, type, ...rest); if (got && /webgl/.test(type)) window.__ctGl.add(got); return got; }; })()`, async () => {
+    await open(); await press(3); await sleep(500);
+    if (!await chrome.evaluate('__ctGl.size')) return { offen: 'keine WebGL-Grafik gefunden' };
+    did('Grafikkontext wegnehmen und zurückgeben'); mute = true;
+    try {
+      const dead = await chrome.evaluate(`(async () => { const list = [...__ctGl].filter((gl) => !gl.isContextLost()).map((gl) => [gl, gl.getExtension('WEBGL_lose_context')]).filter(([, ext]) => ext);
+        list.forEach(([, ext]) => ext.loseContext()); await new Promise((done) => setTimeout(done, 400)); list.forEach(([, ext]) => ext.restoreContext()); await new Promise((done) => setTimeout(done, 900)); return list.filter(([gl]) => gl.isContextLost()).length; })()`);
+      await inspect('nach Grafikausfall');
+      if (dead) await found('mittel', 'Nach einem Grafikausfall bleibt das Bild schwarz', 'Handys nehmen Seiten im Hintergrund die Grafikkarte weg. Das Spiel holt sie sich danach nicht zurück.');
+    } finally { mute = false; events = []; }
+  })],
+  fremd: ['Fremdes Land, große Schrift', async () => {
+    await chrome.send('Emulation.setTimezoneOverride', { timezoneId: 'Pacific/Kiritimati' }); await chrome.send('Emulation.setLocaleOverride', { locale: 'ar-EG' });
+    try { await open(); did('Gerät auf Arabisch und Zeitzone UTC+14 stellen'); await press(); await inspect('in fremder Sprache und Zeitzone'); }
+    finally { await chrome.send('Emulation.setTimezoneOverride', { timezoneId: '' }); await chrome.send('Emulation.setLocaleOverride', {}); }
+    await size(390, 800); await open();
+    if ((await wide(390)).length) return 'große Schrift übersprungen, die Seite ragt schon normal über den Rand';
+    await chrome.evaluate(`document.documentElement.style.fontSize = '200%'; 1`); await sleep(200); did('Schriftgröße verdoppeln');
+    const names = await wide(390);
+    if (names.length) await found('niedrig', 'Große Schrift sprengt das Layout', 'Wer die Schrift vergrößert, muss seitlich scrollen.', { beleg: names.join('\n') });
+  }],
+};
+// Gruppen laufen gleichzeitig in eigenen Browsern. Was Zeit misst, läuft danach allein.
+const GROUPS = [['laden', 'breiten', 'seiten', 'adressen', 'tueren'], ['klicks', 'offline', 'server', 'sturm'], ['formulare'], ['spielstand', 'zurueck', 'tastatur'], ['speicher', 'voll', 'grafik'], ['sprung', 'finger', 'fremd'], ['affe'], ['last']];
+const ALONE = 2;
+
+const wanted = opt.nur?.split(',') ?? Object.keys(TESTS);
+for (const name of wanted) if (!TESTS[name]) stop(`Test „${name}“ gibt es nicht. Vorhanden: ${Object.keys(TESTS).join(', ')}`);
+
+async function work() {
+  const save = () => writeFileSync(opt.arbeiter, JSON.stringify({ ...report, blockiert: [...blocked] }));
+  const total = () => report.funde.reduce((sum, { mal }) => sum + mal, 0);
+  try {
+    await boot();
+    for (const name of wanted) {
+      const [title, run] = TESTS[name];
+      phase = name;
+      const begin = Date.now();
+      const before = total();
+      let info = ''; let ergebnis = '';
+      try {
+        events = []; trail = []; mute = false; sabotage = null;
+        await size(1280, 800);
+        const result = await run();
+        if (result?.offen) { ergebnis = 'offen'; info = result.offen; } else info = result ?? '';
+      } catch (error) {
+        if (!(error instanceof Frozen)) { ergebnis = 'offen'; info = `Test selbst gescheitert: ${error.message.split('\n')[0]}`; }
+        else { await found('kritisch', crashed ? 'Der Tab stürzt ab' : 'Die Seite friert ein', 'Die Seite hat mindestens 8 Sekunden lang auf nichts reagiert. Der Nutzer kann nur noch den Tab schließen.', { key: `frozen ${name}`, bild: false }); info = 'abgebrochen, weil die Seite nicht mehr reagierte'; }
+        await boot();
+      }
+      report.tests.push({ id: name, name: title, ergebnis: ergebnis || (total() > before ? 'fund' : 'ok'), info });
+      console.log(`${title}: ${report.tests.at(-1).ergebnis} (${Math.round((Date.now() - begin) / 1000)} s)`);
+      save();
+    }
+  } finally { save(); await chrome?.close(); }
+}
+
+async function lead() {
+  const parts = [];
+  const start = (names, i) => new Promise((done) => {
+    const file = resolve(out, `arbeiter-${i}.json`);
+    parts.push({ names, file });
+    const skip = new Set(['nur', 'out', 'arbeiter', 'platz']);
+    const pass = Object.entries(opt).filter(([name]) => !skip.has(name)).flatMap(([name, value]) => (value === true ? [`--${name}`] : [`--${name}`, value]));
+    spawn(process.execPath, [fileURLToPath(import.meta.url), target, ...pass, '--nur', names.join(), '--out', out, '--arbeiter', file, '--platz', String(i)], { stdio: 'inherit', windowsHide: true }).on('close', done);
+  });
+  const groups = GROUPS.map((group, i) => [group.filter((name) => wanted.includes(name)), i]).filter(([group]) => group.length);
+  await Promise.all(groups.filter(([, i]) => i < GROUPS.length - ALONE).map(([group, i]) => start(group, i)));
+  for (const [group, i] of groups.filter(([, i]) => i >= GROUPS.length - ALONE)) await start(group, i);
+  const results = new Map(); const blockiert = new Set();
+  for (const { names, file } of parts) {
+    const part = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { tests: [], werte: [], funde: [], blockiert: [] };
+    rmSync(file, { force: true });
+    for (const name of names) results.set(name, part.tests.find(({ id }) => id === name) ?? { id: name, name: TESTS[name][0], ergebnis: 'offen', info: 'Browser vorzeitig beendet' });
+    for (const fund of part.funde) { const old = report.funde.find(({ id }) => id === fund.id); if (old) old.mal += fund.mal; else report.funde.push(fund); }
+    report.werte.push(...part.werte); part.blockiert.forEach((line) => blockiert.add(line));
+  }
+  report.tests = Object.keys(TESTS).map((name) => results.get(name) ?? { id: name, name: TESTS[name][0], ergebnis: 'offen', info: 'nicht ausgewählt' });
+  if (blockiert.size) report.tests.push({ id: 'blockiert', name: 'Schreibende Anfragen', ergebnis: 'offen', info: `absichtlich blockiert: ${[...blockiert].slice(0, 5).join(', ')}` });
+  delete report.blockiert;
+  const file = join(out, 'ergebnis.json');
+  writeFileSync(file, JSON.stringify(report, null, 2));
+  console.log(`\n${report.funde.length} Funde. Ergebnis: ${resolve(file).replaceAll('\\', '/')}`);
+}
+await (opt.arbeiter ? work() : lead());

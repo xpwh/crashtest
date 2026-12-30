@@ -1,0 +1,14 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Robust</title>
+<style>p{overflow-wrap:anywhere}button,input{min-height:44px;max-width:100%;font:inherit}</style>
+<h1>Münzspiel</h1><p id="stand"></p>
+<button id="sammeln">Münze sammeln</button> <button id="laden">Bestenliste laden</button> <a href="/">Regeln</a>
+<form id="f"><label>Name <input name="name" maxlength="40"></label><button id="ok">Eintragen</button></form><p id="liste"></p><canvas id="c" width="80" height="40"></canvas>
+<script>
+let n = 0; try { n = Number(JSON.parse(localStorage.getItem('stand'))) || 0; } catch {}
+const zeigen = () => { stand.textContent = 'Münzen: ' + n; }; zeigen();
+c.addEventListener('webglcontextlost', (e) => e.preventDefault()); c.getContext('webgl')?.clear(16384);
+sammeln.onclick = () => { n++; try { localStorage.setItem('stand', n); } catch {} zeigen(); };
+const holen = async (...a) => { try { const r = await fetch(...a); if (!r.ok) throw 0; return await r.json(); } catch { liste.textContent = 'Keine Verbindung'; } };
+laden.onclick = async () => { const d = await holen('/api/liste'); if (d !== undefined) liste.textContent = d?.name ?? 'Noch keine Einträge'; };
+f.onsubmit = async (e) => { e.preventDefault(); if (ok.disabled) return; ok.disabled = true; await holen('/api/name', { method: 'POST', body: f.elements.name.value }); liste.textContent = f.elements.name.value; ok.disabled = false; };
+</script></html>

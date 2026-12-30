@@ -1,0 +1,21 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><title>Absichtlich kaputt</title><style>:focus{outline:none}</style>
+<h1>Münzspiel</h1><p id="stand"></p>
+<button id="sammeln">Münze sammeln</button> <button id="laden">Bestenliste laden</button> <button id="hilfe">Hilfe</button> <a href="/gibt-es-nicht">Regeln</a> <a href="/zwei">Shop</a> <span onclick="1">Nur Maus</span>
+<form id="f"><label>Name <input name="name"></label><button>Eintragen</button></form><div id="liste"></div><canvas id="c" width="80" height="40"></canvas>
+<script>
+const KEY = 'AKIAAAAAAAAAAAAAAAAA';
+const s = JSON.parse(localStorage.getItem('stand') ?? '{"muenzen":{"n":0}}');
+const zeigen = () => { stand.textContent = 'Münzen: ' + s.muenzen.n; };
+zeigen();
+const leck = [], bilder = Array(500).fill({ x: 1 });
+let vor; requestAnimationFrame(function lauf(t) { bilder[Math.max(0, Math.floor((t - (vor ?? t)) / 16))].x; vor = t; requestAnimationFrame(lauf); });
+c.getContext('webgl')?.clear(16384);
+const q = new URLSearchParams(location.search);
+if (q.get('q')) liste.innerHTML = q.get('q');
+if (q.get('next')) location.href = q.get('next');
+sammeln.onclick = () => { s.muenzen.n++; localStorage.setItem('stand', JSON.stringify(s)); zeigen(); };
+addEventListener('keydown', (e) => { if (e.isTrusted) leck.push(new Array(40000).fill(Math.random())); });
+hilfe.onclick = () => document.body.insertAdjacentHTML('beforeend', '<div role="dialog">Hilfe</div>');
+laden.onclick = async () => { const daten = await (await fetch('/api/liste')).json(); liste.textContent = 'Erster: ' + daten.name; };
+f.onsubmit = (e) => { e.preventDefault(); fetch('/api/name', { method: 'POST', body: f.elements.name.value }); liste.innerHTML += '<p>' + f.elements.name.value + '</p>'; };
+</script></html>

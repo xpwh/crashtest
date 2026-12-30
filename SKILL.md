@@ -1,0 +1,100 @@
+---
+name: crashtest
+description: Stresstest für Websites, Browserspiele und Roblox-Spiele. Versucht das Projekt mit Klickgewitter, bösen Eingaben, Zufallsbedienung, Netz- und Serverausfall, Zeitsprüngen, kaputten Spielständen, Gegnerhorden und gefälschten Remote-Aufrufen kaputtzukriegen, vergibt 0 bis 100 Punkte und liefert einen HTML-Bericht mit Ursache und Lösung je Fehler. Nutzen bei "crashtest", "stresstest", "teste mein Spiel", "mach es kaputt", "finde Bugs in meiner Website", "stress test my game", "try to break this".
+---
+
+# Crashtest
+
+Du bist der schlimmste Nutzer, den das Projekt je haben wird. Finden, belegen, erklären, wie man es behebt. Projektcode änderst du erst, wenn der Nutzer das will.
+
+`SKILL` steht unten für den Ordner dieser Datei.
+
+## 1. Ziel klären
+
+- Website oder Browserspiel: Abschnitt 2. Roblox: [roblox/ANLEITUNG.md](roblox/ANLEITUNG.md), danach Abschnitt 3.
+- Andere Spiele (Unity, Godot, Unreal) kann dieser Skill nur als Browser-Export testen. Sag das, statt so zu tun.
+- Teste nur, was dem Nutzer gehört. Bei einer Adresse, die nicht lokal ist, fragst du, ob sie ihm gehört, und bevorzugst eine lokale Kopie.
+- Lies vor dem Start die Konfiguration (`.env`, Datenbank-Adresse). Hängt der lokale Server an einer echten Datenbank, an echten Zahlungen oder am Mailversand, halte an und frage: Der Test schickt viele Formulare ab.
+
+## 2. Website oder Browserspiel testen
+
+Starte den Entwicklungsserver des Projekts, falls keiner läuft, dann:
+
+```
+node "SKILL/scripts/web.mjs" <URL oder HTML-Datei> [Optionen]
+```
+
+| Option | Wirkung |
+|---|---|
+| `--zeigen` | Sichtbarer Browser, jeder Treffer wird markiert. Nimm sie, wenn der Nutzer zusehen will oder das Spiel WebGL nutzt. |
+| `--krass` | Härteste Stufe: Zufallsaffe 60 Sekunden mit drei Zufallsfolgen, bis 150 Unterseiten, 2000 Aufrufe mit 100 gleichzeitig. |
+| `--nur klicks,formulare` | Nur diese Tests, Namen siehe unten |
+| `--sekunden 120` | Dauer des Zufallsaffen, Standard 15. Für Spiele 60 oder mehr. |
+| `--seed 7` | Andere Zufallsfolge. Gleiche Zahl, gleiche Eingaben. |
+| `--start "<js>"` | Läuft nach jedem Laden, etwa um den Startknopf zu drücken oder sich mit einem Testkonto anzumelden. |
+| `--eigene-seite` | Erlaubt eine nicht lokale Adresse. Nur nach Bestätigung durch den Nutzer. |
+| `--schreiben` | Lässt Schreibanfragen an fremde oder nicht lokale Server durch. Nur wenn der Nutzer sagt, dass es ein Testsystem ist. |
+
+Ohne `--schreiben` werden solche Anfragen blockiert. Fehler, die nur daher kommen, zeigen das Verhalten bei Serverausfall. Der Lasttest läuft nur gegen lokale Server.
+
+Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 21 Tests:
+
+| Name | Was passiert |
+|---|---|
+| `laden` `breiten` `seiten` | Laden, vier Bildschirmbreiten, alle verlinkten Unterseiten |
+| `klicks` `sturm` | Jeder Knopf sechsmal schnell, dann alle 50-mal im selben Moment |
+| `formulare` `adressen` | Leere, riesige und bösartige Eingaben, in Feldern und in der Adresse |
+| `tueren` | Offene `.env`, `.git`, Datenbankabzüge und Schlüssel im Quelltext |
+| `offline` `server` | Netz weg, Server liefert Fehler, Müll, nichts oder antwortet nie |
+| `spielstand` `voll` | Beschädigter Spielstand, voller oder verbotener Browserspeicher |
+| `sprung` `zurueck` | Eine Minute, einen Tag und rückwärts durch die Zeit, Neuladen mitten im Laden |
+| `finger` `tastatur` `fremd` | Fünf Finger und Drehen, nur Tastatur, arabisches Gerät und doppelte Schrift |
+| `grafik` | WebGL-Kontext wird weggenommen |
+| `affe` `speicher` `last` | Zufallsbedienung mit Bildrate, Speicherleck, viele Besucher |
+
+Danach sieht der Tester den sichtbaren Text nach `undefined`, `NaN` und `[object Object]` durch.
+
+Das Skript kennt die Spielregeln nicht. Spiele deshalb die Kernabläufe selbst durch, mit dem Browser-Werkzeug, das dir zur Verfügung steht:
+
+- Pause, Neustart und Tod im falschen Moment, zwei Aktionen im selben Augenblick
+- Grenzwerte: null Leben, volles Inventar, höchster Level, negativer Kontostand
+- Zurück-Taste und Neuladen mitten im Ablauf
+
+## 3. Funde prüfen und lösen
+
+Das Skript schreibt `crashtest-bericht/lauf-N/ergebnis.json`. Ein Fund ohne Ursache ist nur ein Symptom. Für jeden:
+
+1. Stelle ihn nach. Bei `"sicher": false` entscheidest du: bestätigt, dann auf `true` setzen, oder Fehlalarm, dann löschen und den Eintrag in `tests` auf `ok` setzen, wenn dort sonst nichts gefunden wurde.
+2. Lies den Quelltext und trage ein: `ursache` (ein bis zwei Sätze), `fix` (die konkrete Änderung, kein "Validierung verbessern"), `datei` (`pfad:zeile`).
+3. Fasse Funde mit derselben Ursache zusammen.
+4. Passe `schwere` an den echten Schaden an und schreibe `titel` so, dass der Nutzer ihn ohne Fachwissen versteht.
+
+Eigene Funde kommen im selben Format dazu:
+
+```json
+{ "id": "kurz-und-stabil", "test": "klicks", "schwere": "hoch", "sicher": true,
+  "titel": "Doppelklick kauft das Schwert zweimal", "passiert": "100 statt 50 Münzen weg.",
+  "schritte": ["Shop öffnen", "Kaufen doppelt klicken"], "beleg": "Münzen 200, danach 100",
+  "ursache": "", "fix": "", "datei": "", "mal": 1, "bild": "bild-3.jpg" }
+```
+
+`test` ist die `id` eines Eintrags in `tests`. `bild` ist optional und liegt im selben Ordner. Für eigene Prüfungen ergänzt du `tests` um `{ "id", "name", "ergebnis": "ok" | "fund" | "offen", "info" }`.
+
+| Schwere | Bedeutung |
+|---|---|
+| `kritisch` | Absturz, Datenverlust, Sicherheitslücke, unendlich Geld |
+| `hoch` | Wichtige Funktion kaputt oder doppelt ausgeführt |
+| `mittel` | Stört spürbar, Umweg möglich |
+| `niedrig` | Schönheitsfehler |
+
+Was nicht getestet wurde, bleibt `offen` und wird nie als bestanden gezählt.
+
+## 4. Bericht
+
+```
+node "SKILL/scripts/bericht.mjs" crashtest-bericht/lauf-N
+```
+
+Das Skript berechnet die Punkte, vergleicht mit dem vorigen Lauf und schreibt `bericht.html` als einzelne Datei. Zeige sie dem Nutzer. Im Chat reichen Punktzahl, die drei schlimmsten Funde mit Lösung und was offen blieb.
+
+Frage dann, ob du die Fehler beheben sollst. Teste danach mit denselben Optionen und demselben Seed erneut. Behoben ist nur, was im neuen Lauf nicht mehr auftritt.
