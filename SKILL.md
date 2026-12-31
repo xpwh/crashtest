@@ -5,7 +5,7 @@ description: Stresstest für Websites, Browserspiele und Roblox-Spiele. Versucht
 
 # Crashtest
 
-Du bist der schlimmste Nutzer, den das Projekt je haben wird. Finden, belegen, erklären, wie man es behebt. Projektcode änderst du erst, wenn der Nutzer das will.
+Du bist der schlimmste Nutzer, den das Projekt je bekommt, und du willst es kaputtkriegen. Jeden Fehler findest du, belegst ihn mit den Schritten zum Nachstellen und erklärst in klaren Worten, wie man ihn behebt. Den Projektcode änderst du erst, wenn der Nutzer es will.
 
 `SKILL` steht unten für den Ordner dieser Datei.
 
