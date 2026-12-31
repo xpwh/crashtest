@@ -23,7 +23,7 @@ function plain({ type, value }) { // BiDi verpackt jeden Wert mit seinem Typ
   return type === 'number' && typeof value === 'string' ? Number(value) : value;
 }
 
-export async function openFirefox({ path, headed, onEvent }) {
+export async function openFirefox({ path, headed, onEvent, guard }) {
   const profile = mkdtempSync(join(tmpdir(), 'crashtest-'));
   const downloads = { 'browser.download.folderList': 2, 'browser.download.dir': join(profile, 'laden'), 'browser.download.useDownloadDir': true };
   writeFileSync(join(profile, 'user.js'), Object.entries({ ...PREFS, ...downloads }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});`).join('\n'));
@@ -77,7 +77,7 @@ export async function openFirefox({ path, headed, onEvent }) {
     'Emulation.setDeviceMetricsOverride': ({ width, height, deviceScaleFactor }) => resize(width, height, deviceScaleFactor),
     'Emulation.setTimezoneOverride': ({ timezoneId }) => call('emulation.setTimezoneOverride', { contexts: [context], timezone: timezoneId || null }),
     'Emulation.setLocaleOverride': ({ locale = null }) => call('emulation.setLocaleOverride', { contexts: [context], locale }),
-    'Network.emulateNetworkConditions': (params) => { offline = params.offline; return NOTHING; },
+    'Network.emulateNetworkConditions': (params) => { if (params.latency) return { error: { message: 'Firefox kann das Netz nicht bremsen' } }; offline = params.offline; return NOTHING; },
     'Fetch.enable': () => call('network.addIntercept', { phases: ['beforeRequestSent'] }),
     'Fetch.continueRequest': ({ requestId }) => call('network.continueRequest', { request: requestId }),
     'Fetch.failRequest': ({ requestId }) => call('network.failRequest', { request: requestId }),
@@ -110,6 +110,7 @@ export async function openFirefox({ path, headed, onEvent }) {
     'browsingContext.fragmentNavigated': (p) => { if (p.context === context) onEvent('Page.loadEventFired', {}, send); },
     'browsingContext.userPromptOpened': (p) => onEvent('Page.javascriptDialogOpening', p, send),
     'log.entryAdded': (p) => {
+      if (p.method === 'debug') onEvent('Runtime.consoleAPICalled', { type: 'debug', args: [{ value: p.text }] }, send);
       if (p.level !== 'error') return;
       const text = p.text ?? '';
       const stack = p.stackTrace?.callFrames.map((frame) => `\n    at ${frame.functionName || 'Seite'} (${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1})`).join('') ?? '';
@@ -135,6 +136,7 @@ export async function openFirefox({ path, headed, onEvent }) {
   if (session.error) { kill(); await gone; clean(); throw new Error(session.error.message); }
   context = (await call('browsingContext.getTree')).contexts[0].context;
   await call('session.subscribe', { events: Object.keys(EVENTS) });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: guard });
 
   return {
     send,

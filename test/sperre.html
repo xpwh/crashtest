@@ -1,0 +1,7 @@
+<!doctype html><meta name="viewport" content="width=device-width"><title>Sperre</title><h1>Sendet überallhin</h1><button id="k">Alles senden</button><form id="f" method="post" target="_blank"></form>
+<script>
+const fremd = new URLSearchParams(location.search).get('fremd'); f.action = `http://${fremd}/tab`;
+const funk = (ziel) => { const s = new WebSocket(`ws://${ziel}/funk`); s.onopen = () => s.send('x'); };
+k.onclick = () => { fetch(`http://${fremd}/fetch`, { method: 'POST', body: 'x' }).catch(() => {}); navigator.sendBeacon(`http://${fremd}/beacon`, 'x'); funk(fremd); funk(location.host); f.submit();
+  new Worker(URL.createObjectURL(new Blob([`fetch('http://${fremd}/worker', { method: 'POST', body: 'x' }).catch(() => {}); const s = new WebSocket('ws://${fremd}/worker-funk'); s.onopen = () => s.send('x');`]))); };
+</script>

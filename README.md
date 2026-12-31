@@ -36,14 +36,16 @@ Start a new session and type `/crashtest`. It works in every project. Needs Node
 
 ## What it does to websites and browser games
 
-21 tests in several browsers at once:
+27 tests in several browsers at once:
 
-- **Clicks:** every button six times in a row, then all of them 50 times in the same instant.
+- **Clicks:** every button six times in a row, also inside iframes and shadow DOM, then all of them 50 times in the same instant.
 - **Input:** empty, huge and hostile text, in forms and in the address.
-- **Failures:** no network, a server that sends errors, garbage or nothing, full storage, a lost graphics card.
+- **Files:** empty, broken, oddly named and 20 MB uploads.
+- **Failures:** no network, a slow one that breaks off while loading, a server that sends errors, garbage or nothing, full storage, a lost graphics card.
 - **Time:** the device sleeps for a minute or a day, or the clock runs backwards.
-- **Saved games:** every stored value gets corrupted.
+- **Saved games:** corrupted values in localStorage, cookies and IndexedDB, and a second tab that changes or deletes them.
 - **Open doors:** readable `.env` and `.git` files, secret keys in the page source.
+- **Hardware:** a controller unplugged mid-game, no sound output, a window dragged through 15 sizes.
 - **Devices:** five fingers, rotation, keyboard only, Arabic locale, doubled text size.
 - **Endurance:** random play with frame rate, memory leaks, many visitors at once.
 
@@ -68,7 +70,9 @@ Through the Roblox Studio MCP server:
 - **Code scan:** unprotected remotes, data loss, leaked keys, typical traces of viruses in free models.
 - **Exploiter:** nonsense sent to every remote, teleporting, flying, collecting everything from afar.
 - **Map:** holes, floors you fall through, blocked spawns, places nobody can reach.
-- **Load:** more and more enemies until the server slows down, ten deaths in a row, four players at once.
+- **Load:** more and more enemies until the server slows down, ten deaths in a row, four players at once, server freezes of up to two seconds.
+- **Endurance:** eight respawn rounds in search of leaks, hectic tool switching, falls into the void.
+- **Text:** translations that are 40% longer and huge numbers in every visible label.
 - **Bot:** runs, jumps, uses tools and prompts on its own.
 
 It stops first if the test could overwrite real player data.
@@ -83,17 +87,17 @@ One HTML file. Run it again after fixing and it shows what is gone and what is n
 
 ## What can go wrong
 
-- **The Roblox scripts have never run in a real Studio.** I only tested them against stand-ins. Expect some of them to need changes.
+- **The Roblox scripts have never run in a real Studio.** Most were only tested against stand-ins. The five newest (endurance, server freeze, tools, void, long text) have never run at all. Expect some of them to need changes.
 - The website part is tested on two small pages of my own, one broken and one solid, not on large projects.
-- **Writing requests can slip through.** Without `--schreiben`, Crashtest blocks form posts and other writes to foreign servers. WebSockets and forms that open a new tab still get out.
-- The click test misses buttons inside iframes and shadow DOM. Random play may still hit them.
+- Without `--schreiben`, Crashtest blocks form posts, WebSocket messages and other writes to foreign servers, and closes new tabs. This is tested in Chrome only, not in Firefox and its relatives.
+- Buttons inside iframes from another site are not clicked on purpose.
 - The score only counts tests that ran. A run with a single test can still look good.
 - It clicks everything and submits forms. Point it at a local copy with test data, not at your real database.
 - 100 points means that nothing broke in these tests, not that there are no bugs or security holes.
 - Reports and instructions are in German.
 - macOS and Linux are untested, and the installer is for Windows only. Unity and Godot only work as a browser export.
 
-Test only what is yours. Addresses that are not local need an extra switch, most writing requests to them are blocked (see above), and the load test never runs against them.
+Test only what is yours. Addresses that are not local need an extra switch, writing requests to them are blocked, and the load test never runs against them.
 
 ## License
 

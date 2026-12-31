@@ -28,6 +28,8 @@ try { browser = pickBrowser(opt.browser); } catch (error) { stop(error.message);
 
 const RISKY = /lösch|delete|remove|bezahl|\bpay|kauf|\bbuy|checkout|bestell|\border|abmeld|log ?out|sign ?out|publish|veröffentlich|kündig|subscri|überweis|transfer|spende|donate/i;
 const HOLD = 400; // Schreibende Anfragen hängen kurz, sonst sieht ein korrekt gesperrter Knopf wie ein Doppelversand aus.
+// Läuft in jeder Seite, jedem Rahmen und jedem Worker: WebSockets an andere Server verbinden sich, senden aber nichts.
+const GUARD = opt.schreiben ? '' : `if (globalThis.WebSocket) { const Real = WebSocket; WebSocket = class WebSocket extends Real { send(data) { if (${local && !isFile} && new URL(this.url).host === ${JSON.stringify(url.host)}) return super.send(data); console.debug('crashtest-gesperrt ' + this.url); } }; }`;
 const report = { art: 'web', ziel: url.href, browser: browser.name, datum: new Date().toISOString(), seed: Number(opt.seed), tests: [], werte: [], funde: [], blockiert: [] };
 let out = opt.arbeiter && opt.out;
 for (let i = 1; !out; i++) if (!existsSync(join(opt.out, `lauf-${i}`))) out = join(opt.out, `lauf-${i}`);
@@ -58,6 +60,8 @@ function onEvent(method, p, send) {
   if (method === 'Inspector.targetCrashed') crashed = true;
   if (method === 'Runtime.exceptionThrown') events.push({ kind: 'fehler', text: p.exceptionDetails.exception?.description ?? `${p.exceptionDetails.text} ${p.exceptionDetails.exception?.value ?? ''}` });
   if (method === 'Runtime.consoleAPICalled' && p.type === 'error') events.push({ kind: 'konsole', text: p.args.map((arg) => arg.value ?? arg.description).join(' ') });
+  if (method === 'Runtime.consoleAPICalled' && p.type === 'debug' && /^crashtest-gesperrt /.test(p.args[0]?.value)) blocked.add(`WebSocket ${p.args[0].value.slice(19)}`);
+  if (method === 'Crashtest.tabClosed') blocked.add('neuer Tab');
   if (method === 'Network.responseReceived' && p.response.status >= 400 && !/favicon/.test(p.response.url)) events.push({ kind: 'netz', status: p.response.status, page: p.type === 'Document' && p.frameId === mainFrame, text: `${p.response.status} ${p.response.url}` });
   if (method === 'Fetch.requestPaused') {
     const { requestId, request, resourceType, frameId } = p;
@@ -82,8 +86,20 @@ function onEvent(method, p, send) {
 }
 
 // Läuft vor jedem Seitenaufruf: misst Bildabstände und zeichnet im sichtbaren Modus jeden Treffer.
+// Findet auch, was im Shadow DOM und in Rahmen derselben Seite steckt.
 const PROBE = `(() => {
   const ct = window.__ct = { frames: [] }; let last = 0;
+  const way = (el) => { const parts = []; for (; el; el = el.parentElement) parts.unshift(el.parentNode?.children ? ':nth-child(' + ([...el.parentNode.children].indexOf(el) + 1) + ')' : ''); return parts.join(' > '); };
+  const inner = (el) => { if (el.shadowRoot) return [' >>> ', el.shadowRoot]; try { return el.contentDocument?.body ? [' ||| ', el.contentDocument] : null; } catch { return null; } };
+  ct.all = (selector, root = document, before = '') => [...root.querySelectorAll('*')].filter((el) => !el.closest('svg')).flatMap((el) => { const next = inner(el); return [...(el.matches(selector) ? [{ el, path: before + way(el) }] : []), ...(next ? ct.all(selector, next[1], before + way(el) + next[0]) : [])]; });
+  ct.spot = (path) => {
+    let root = document, el; for (const part of path.split(/ >>> | [|]{3} /)) { el = root?.querySelector(part); if (!el) return null; root = inner(el)?.[1]; }
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const box = el.getBoundingClientRect(); let x = box.x + box.width / 2, y = box.y + box.height / 2; const top = el.getRootNode().elementFromPoint(x, y);
+    if (!top || !(el.contains(top) || top.contains(el))) return null;
+    for (let frame = el.ownerDocument.defaultView.frameElement; frame; frame = frame.ownerDocument.defaultView.frameElement) { const at = frame.getBoundingClientRect(); x += at.x + frame.clientLeft; y += at.y + frame.clientTop; }
+    return { x, y };
+  };
   const tick = (now) => { if (last) ct.frames.push(now - last); last = now; requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
   ${opt.zeigen ? `ct.hit = (x, y) => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true');
@@ -94,7 +110,7 @@ const PROBE = `(() => {
 async function boot() {
   if (chrome) await chrome.close();
   crashed = false;
-  chrome = await openBrowser(browser, { headed: opt.zeigen, place: Number(opt.platz), onEvent });
+  chrome = await openBrowser(browser, { headed: opt.zeigen, place: Number(opt.platz), onEvent, guard: GUARD });
   await Promise.all(['Page', 'Runtime', 'Network', 'Inspector'].map((domain) => chrome.send(`${domain}.enable`)));
   mainFrame = (await chrome.send('Page.getFrameTree')).frameTree.frame.id;
   await chrome.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
@@ -112,11 +128,12 @@ async function visit(link = url.href, rest = 300) {
   await sleep(rest);
   if (opt.zeigen) await chrome.evaluate(`(() => { const el = document.createElement('div'); el.setAttribute('aria-hidden', 'true'); el.textContent = ${JSON.stringify(`CRASHTEST  ${TESTS[phase]?.[0] ?? ''}`)}; el.style.cssText = 'position:fixed;z-index:2147483647;left:0;bottom:0;pointer-events:none;padding:10px 18px;font:700 20px Bahnschrift,sans-serif;background:#a90d17;color:#fff'; document.documentElement.append(el); })()`);
 }
+const start = async () => { if (opt.start) { await chrome.evaluate(`(async () => { ${opt.start} })()`); await sleep(500); } };
 async function open({ clean = true } = {}) {
   trail = [];
   await visit(url.href, clean ? 0 : 300);
-  if (clean) { await chrome.evaluate('try { localStorage.clear(); sessionStorage.clear(); } catch {} 1'); await visit(); }
-  if (opt.start) { await chrome.evaluate(`(async () => { ${opt.start} })()`); await sleep(500); }
+  if (clean) { await chrome.evaluate('try { localStorage.clear(); sessionStorage.clear(); indexedDB.databases?.().then((list) => list.forEach(({ name }) => indexedDB.deleteDatabase(name))); } catch {} 1'); await visit(); }
+  await start();
   did('Seite öffnen');
 }
 
@@ -182,17 +199,9 @@ const wide = (width) => chrome.evaluate(`(() => {
   return names.length ? names : ['Text ohne Umbruch'];
 })()`);
 
-const targets = () => chrome.evaluate(`(() => {
-  const path = (el) => { const parts = []; for (; el && el !== document.documentElement; el = el.parentElement) parts.unshift(el.tagName.toLowerCase() + ':nth-child(' + ([...el.parentElement.children].indexOf(el) + 1) + ')'); return 'html > ' + parts.join(' > '); };
-  return [...document.querySelectorAll('button, a[href], [role=button], [onclick], summary, input:is([type=button], [type=submit], [type=checkbox], [type=radio])')].filter(${SEEN})
-    .map((el) => ({ path: path(el), name: (el.innerText || el.getAttribute('aria-label') || el.value || el.title || el.tagName).trim().replace(/\\s+/g, ' ').slice(0, 50), href: el.href || '', submit: !!el.form && el.type === 'submit' }));
-})()`);
-const locate = (path) => chrome.evaluate(`(() => {
-  const el = document.querySelector(${JSON.stringify(path)}); if (!el) return null;
-  el.scrollIntoView({ block: 'center', behavior: 'instant' });
-  const box = el.getBoundingClientRect(); const x = box.x + box.width / 2; const y = box.y + box.height / 2; const top = document.elementFromPoint(x, y);
-  return top && (el.contains(top) || top.contains(el)) ? { x, y } : null;
-})()`);
+const targets = () => chrome.evaluate(`__ct.all('button, a[href], [role=button], [onclick], summary, input:is([type=button], [type=submit], [type=checkbox], [type=radio])').filter(({ el }) => (${SEEN})(el))
+  .map(({ el, path }) => ({ path, name: (el.innerText || el.getAttribute('aria-label') || el.value || el.title || el.tagName).trim().replace(/\\s+/g, ' ').slice(0, 50), href: el.href || '', submit: !!el.form && el.type === 'submit' }))`);
+const locate = (path) => chrome.evaluate(`__ct.spot(${JSON.stringify(path)})`);
 const mouse = (type, x, y, extra = {}) => chrome.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...extra });
 async function click(x, y, times = 1) {
   await chrome.evaluate(`window.__ct?.hit(${x}, ${y}); 1`);
@@ -277,7 +286,10 @@ const TESTS = {
       for (const [line, times] of counts) if (times > 1) await found(submit ? 'hoch' : 'mittel', `„${name}“ sendet mehrfach`, `Schnelles Klicken hat dieselbe Anfrage ${times}-mal abgeschickt. Bei Bestellungen oder Beiträgen entstehen so Doppelte.`, { key: `doppelt ${name}`, beleg: line, sicher: submit });
       await collect();
     }
-    return `${hit} von ${all.length} Elementen${missed.length ? `, nicht erreichbar: ${missed.slice(0, 5).join(', ')}` : ''}`;
+    await open({ clean: false }); did('Alle Auswahlfelder durchschalten');
+    const selects = await chrome.evaluate(`(() => { const list = __ct.all('select').filter(({ el }) => !el.disabled); for (const { el } of list) for (let i = 0; i < Math.min(el.options.length, 12); i++) { el.selectedIndex = i; for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true })); } return list.length; })()`);
+    if (selects) { await sleep(200); await inspect('nach dem Durchschalten der Auswahlfelder'); }
+    return `${hit} von ${all.length} Elementen${selects ? `, ${selects} Auswahlfelder` : ''}${missed.length ? `, nicht erreichbar: ${missed.slice(0, 5).join(', ')}` : ''}`;
   }],
   formulare: ['Böse Eingaben', async () => {
     await open();
@@ -371,15 +383,124 @@ const TESTS = {
     await monkey(30, report.seed);
     const saved = await chrome.evaluate('(() => { try { return { ...localStorage }; } catch { return {}; } })()');
     const keys = Object.keys(saved).slice(0, 6);
-    if (!keys.length) return { offen: 'die Seite speichert nichts in localStorage' };
+    const again = async () => { await visit(); await start(); await collect(); await press(3); await inspect('kaputter Spielstand'); };
     for (const name of keys) for (const bad of ['{kaputt', 'null', '[]', '-1']) {
       await visit(); events = [];
       await chrome.evaluate(`localStorage.clear(); Object.entries(${JSON.stringify({ ...saved, [name]: bad })}).forEach(([k, v]) => localStorage.setItem(k, v)); 1`);
       trail = [`Gespeicherten Wert „${name}“ auf ${bad} setzen`, 'Seite neu laden'];
-      await visit(); await collect();
-      await inspect('kaputter Spielstand');
+      await again();
     }
-    return `${keys.length} gespeicherte Werte beschädigt`;
+    await open();
+    const cookies = await chrome.evaluate(`document.cookie.split('; ').filter(Boolean).slice(0, 4).map((line) => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)]; })`);
+    for (const [name, value] of cookies) {
+      const set = (text) => chrome.evaluate(`document.cookie = ${JSON.stringify(`${name}=${text}; path=/`)}; 1`);
+      await set('%kaputt{'); trail = [`Cookie „${name}“ beschädigen`, 'Seite neu laden'];
+      await again(); await set(value);
+    }
+    await open(); await press(3);
+    // Schlüssel bleiben erhalten, alle anderen Felder fehlen. So sieht ein halb geschriebener oder veralteter Eintrag aus.
+    const records = await chrome.evaluate(`(async () => {
+      let count = 0;
+      for (const { name } of await indexedDB.databases?.() ?? []) {
+        const db = await new Promise((done) => { const ask = indexedDB.open(name); ask.onsuccess = () => done(ask.result); ask.onerror = () => done(null); });
+        for (const store of [...db?.objectStoreNames ?? []].slice(0, 8)) await new Promise((done) => {
+          const work = db.transaction(store, 'readwrite'), table = work.objectStore(store), ask = table.openCursor(); let left = 50;
+          ask.onsuccess = () => { const row = ask.result; if (!row || !left--) return; const key = table.keyPath; try { row.update(typeof key === 'string' && row.value ? { [key]: row.value[key] } : null); count++; } catch {} row.continue(); };
+          work.oncomplete = work.onerror = work.onabort = done;
+        });
+        db?.close();
+      }
+      return count; })()`);
+    if (records) { trail = ['Einträge in der Browser-Datenbank (IndexedDB) leeren, Schlüssel behalten', 'Seite neu laden']; await again(); }
+    if (!keys.length && !cookies.length && !records) return { offen: 'die Seite speichert nichts im Browser' };
+    return `beschädigt: ${keys.length} Werte in localStorage, ${cookies.length} Cookies, ${records} Datenbankeinträge`;
+  }],
+  tabs: ['Zweiter Tab', async () => {
+    await open(); await press(6);
+    const names = await chrome.evaluate('(() => { try { return Object.keys(localStorage).slice(0, 6); } catch { return []; } })()');
+    if (!names.length) return { offen: 'die Seite speichert nichts in localStorage' };
+    // Ein zweiter Tab macht sich nur über den gemeinsamen Speicher und das storage-Ereignis bemerkbar.
+    const other = (change) => chrome.evaluate(`(() => { const tell = (key, oldValue, newValue) => dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage, url: location.href })); const set = (key, next) => { const old = localStorage.getItem(key); if (next === null) localStorage.removeItem(key); else localStorage.setItem(key, next); tell(key, old, next); }; ${change} return 1; })()`);
+    const ways = {
+      'Zweiter Tab speichert 50-mal hintereinander': `for (let i = 0; i < 50; i++) for (const key of ${JSON.stringify(names)}) set(key, localStorage.getItem(key) ?? '');`,
+      'Zweiter Tab löscht einzelne Werte': `for (const key of ${JSON.stringify(names)}) set(key, null);`,
+      'Zweiter Tab löscht alles': 'localStorage.clear(); tell(null, null, null);',
+    };
+    for (const [label, change] of Object.entries(ways)) {
+      await open(); await press(6); did(label); await other(change); await sleep(150);
+      await press(4); await inspect(label); await visit(); await start(); did('Seite neu laden'); await inspect(`${label}, danach neu geladen`);
+    }
+    return `${Object.keys(ways).length} Abläufe`;
+  }],
+  langsam: ['Langsames Netz', async () => {
+    if (isFile) return { offen: 'lokale Datei ohne Server' };
+    const net = (latency, kb, offline = false) => chrome.send('Network.emulateNetworkConditions', { offline, latency, downloadThroughput: kb * 1024, uploadThroughput: kb * 1024 });
+    if ((await net(400, 50)).error) return { offen: 'dieser Browser kann das Netz nicht bremsen' };
+    await chrome.send('Network.setCacheDisabled', { cacheDisabled: true });
+    mute = true;
+    try {
+      trail = ['Netz auf 50 KB/s und 400 ms Verzögerung bremsen']; await visit(); did('Seite öffnen');
+      const ms = await chrome.evaluate(`Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? 0)`);
+      if (ms) value('Erstes Bild bei langsamem Netz', `${ms} ms`);
+      if (!ms || ms > 6000) await found('mittel', 'Bei langsamem Netz bleibt die Seite lange leer', ms ? `Erst nach ${ms} ms war etwas zu sehen.` : 'Nach 15 Sekunden war noch nichts zu sehen.', { bild: false, sicher: false });
+      await start(); await inspect('bei langsamem Netz');
+      await chrome.send('Page.reload'); await sleep(900); did('Neu laden und klicken, bevor alles da ist'); await press(4); await collect();
+      await chrome.send('Page.reload'); await sleep(600); did('Neu laden, Verbindung reißt mittendrin ab'); await net(0, -1, true); await sleep(600); events = [];
+      await net(0, -1); await visit(); did('Verbindung ist zurück, Seite öffnen'); await inspect('nach einem Abbruch mitten im Laden');
+    } finally { await net(0, -1).catch(() => {}); await chrome.send('Network.setCacheDisabled', { cacheDisabled: false }).catch(() => {}); mute = false; events = []; }
+  }],
+  dateien: ['Kaputte Dateien', async () => {
+    await open();
+    const count = Math.min(4, await chrome.evaluate(`__ct.all('input[type=file]').length`));
+    if (!count) return { offen: 'kein Feld zum Hochladen gefunden' };
+    const files = {
+      'leere Datei': `[new File([], 'leer.png', { type: 'image/png' })]`,
+      'kaputtes Bild': `[new File(['das ist kein Bild'], 'bild.png', { type: 'image/png' })]`,
+      'Datei ohne Endung und Typ': `[new File(['x'], 'datei')]`,
+      'Name mit Emoji und 200 Zeichen': `[new File(['x'], '🚗'.repeat(20) + 'ä'.repeat(160) + '.txt', { type: 'text/plain' })]`,
+      'Datei mit 20 MB': `[new File([new Uint8Array(20971520)], 'gross.bin', { type: 'application/octet-stream' })]`,
+      'Auswahl abgebrochen': '[]',
+    };
+    for (let i = 0; i < count; i++) for (const [label, list] of Object.entries(files)) {
+      await open(); did(`Datei auswählen: ${label}`);
+      await chrome.evaluate(`(() => { const el = __ct.all('input[type=file]')[${i}]?.el; if (!el) return; const box = new DataTransfer(); ${list}.forEach((file) => box.items.add(file)); el.files = box.files; for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true })); })()`);
+      await sleep(500); await inspect(label);
+    }
+    return `${count} Felder, je ${Object.keys(files).length} Dateien`;
+  }],
+  controller: ['Controller fällt aus', () => withScript(`(() => { const pads = window.__ctPads = { list: [null, null, null, null], asked: 0 }; navigator.getGamepads = () => { pads.asked++; return pads.list; };
+    pads.make = (index, axis, down, axes = 4, buttons = 17) => ({ id: 'Crashtest-Controller', index, connected: true, mapping: axes ? 'standard' : '', timestamp: performance.now(), axes: Array(axes).fill(axis), buttons: Array.from({ length: buttons }, () => ({ pressed: down, touched: down, value: down ? 1 : 0 })) });
+    pads.tell = (type, gamepad) => dispatchEvent(Object.assign(new Event(type), { gamepad })); })()`, async () => {
+    const steps = {
+      'Controller anstecken': `__ctPads.list[0] = __ctPads.make(0, 0, false); __ctPads.tell('gamepadconnected', __ctPads.list[0]);`,
+      'Alle Knöpfe und Sticks am Anschlag': '__ctPads.list[0] = __ctPads.make(0, 1, true);',
+      'Controller mitten im Spiel abziehen': `{ const old = __ctPads.list[0]; __ctPads.list[0] = null; __ctPads.tell('gamepaddisconnected', { ...old, connected: false }); }`,
+      'Am zweiten Platz wieder anstecken': `__ctPads.list[1] = __ctPads.make(1, 0.2, false); __ctPads.tell('gamepadconnected', __ctPads.list[1]);`,
+      'Fremdes Gerät ohne Sticks und Knöpfe': `__ctPads.list[0] = __ctPads.make(0, 0, false, 0, 0); __ctPads.tell('gamepadconnected', __ctPads.list[0]);`,
+    };
+    await open(); await press(3);
+    for (const [label, code] of Object.entries(steps)) {
+      did(label); await chrome.evaluate(`${code} 1`); await sleep(400);
+      if (!await chrome.evaluate('__ctPads.asked')) return { offen: 'die Seite fragt keinen Controller ab' };
+      await inspect(label);
+    }
+    return `${Object.keys(steps).length} Schritte`;
+  })],
+  ton: ['Kein Tonausgang', () => withScript(`window.__ctTon = 0; window.AudioContext = window.webkitAudioContext = class { constructor() { window.__ctTon++; throw new DOMException('Kein Tonausgang', 'NotSupportedError'); } };`, async () => {
+    await open(); did('Gerät ohne Tonausgang'); await press(12);
+    const asked = await chrome.evaluate('window.__ctTon');
+    await inspect('ohne Tonausgang');
+    if (!asked) return { offen: 'die Seite hat keinen Ton über AudioContext gestartet' };
+  })],
+  fenster: ['Fenster zerren', async () => {
+    await open(); await press(3);
+    const boards = () => chrome.evaluate(`[...document.querySelectorAll('canvas')].filter((el) => el.offsetWidth && el.offsetHeight && el.width && el.height).length`);
+    const before = await boards();
+    for (let i = 0; i < 3; i++) for (const [width, height] of [[200, 150], [1600, 60], [60, 800], [2560, 1440], [320, 1200]]) { did(`Fenster auf ${width} × ${height} ziehen`); await size(width, height); await sleep(50); }
+    await size(1280, 800); did('Fenster wieder normal groß'); await sleep(500);
+    await inspect('nach dem Zerren am Fenster');
+    if (await boards() < before) await found('mittel', 'Nach dem Verkleinern bleibt das Spielfeld weg', 'Das Fenster ist wieder normal groß, die Zeichenfläche aber nicht mehr da.');
+    return '15 Größen';
   }],
   last: ['Viele Besucher', async () => {
     if (isFile || !local) return { offen: isFile ? 'lokale Datei ohne Server' : 'nur gegen lokale Server erlaubt' };
@@ -575,7 +696,7 @@ const TESTS = {
   }],
 };
 // Gruppen laufen gleichzeitig in eigenen Browsern. Was Zeit misst, läuft danach allein.
-const GROUPS = [['laden', 'breiten', 'seiten', 'adressen', 'tueren'], ['klicks', 'offline', 'server', 'sturm'], ['formulare'], ['spielstand', 'zurueck', 'tastatur'], ['speicher', 'voll', 'grafik'], ['sprung', 'finger', 'fremd'], ['affe'], ['last']];
+const GROUPS = [['laden', 'breiten', 'fenster', 'seiten', 'adressen', 'tueren'], ['klicks', 'offline', 'server', 'sturm'], ['formulare', 'ton'], ['spielstand', 'tastatur'], ['speicher', 'voll', 'grafik', 'zurueck'], ['sprung', 'finger', 'fremd'], ['tabs', 'dateien', 'controller', 'langsam'], ['affe'], ['last']];
 const ALONE = 2;
 
 const wanted = opt.nur?.split(',') ?? Object.keys(TESTS);

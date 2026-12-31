@@ -38,6 +38,13 @@ Starte mit `start_stop_play` und warte, bis der Charakter steht. Vor und nach je
 | 5 | Sterben in Serie | `tode.luau` | Server | `haengt`, Werkzeuge oder Oberfläche wachsen, Werte verschwinden |
 | 6 | Gegnerhorde | `horde.luau` | Server | `haelt` ist klein, `uebrigGeblieben` ist groß |
 | 7 | Oberfläche | `oberflaeche.luau` | Client | Abgeschnittener Text, winzige oder verschwundene Knöpfe |
+| 14 | Dauerlauf | `dauerlauf.luau` | Server | Einträge in `waechst`: Das räumt niemand auf |
+| 15 | Serveraussetzer | `ruckler.luau` | Server | `takt` erholt sich nicht, Charaktere oder Teile sind weg oder versetzt |
+| 16 | Werkzeuge | `werkzeuge.luau` | Server | Werkzeuge verschwinden oder werden mehr, `doppeltInDerHand` größer als 0 |
+| 17 | Sturz ins Leere | `leere.luau` | Server | `lebtWieder` ist falsch, `werte` ändern sich ungewollt |
+| 18 | Lange Texte | `langetexte.luau` | Client | Einträge in `funde`: Übersetzungen und große Zahlen passen nicht |
+
+Die Skripte 14 bis 18 sind neu und liefen noch nirgends. Meldet eines einen Fehler im eigenen Code, behebe ihn und trage ihn nicht als Fund ein.
 
 Dazu, was nur du kannst:
 
@@ -64,6 +71,6 @@ Lege `crashtest-bericht/lauf-N/ergebnis.json` an, N ist die nächste freie Zahl:
   "werte": [{ "name": "Gegner bis zum Einbruch", "wert": "200" }], "funde": [] }
 ```
 
-Trage den Scan und alle 13 Tests unter `tests` ein, ausgelassene als `offen`. Volle Server mit echten Spielern bleiben immer `offen`.
+Trage den Scan und alle 18 Tests unter `tests` ein, ausgelassene als `offen`. Volle Server mit echten Spielern bleiben immer `offen`.
 
 Weiter mit Abschnitt 3 der [SKILL.md](../SKILL.md).

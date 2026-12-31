@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ const serve = (page) => new Promise((done) => {
   const server = createServer((req, res) => {
     if (req.url.split('?')[0] === '/') return res.setHeader('content-type', 'text/html').end(readFileSync(join(here, page)));
     if (page === 'kaputt.html' && req.url === '/zwei') return res.setHeader('content-type', 'text/html').end('<h1>Shop</h1><script>gibtsNicht()</script>');
+    if (req.url === '/gross.js') return res.setHeader('content-type', 'text/javascript').end(`//${'x'.repeat(400000)}`);
     if (page === 'kaputt.html' && req.url === '/.env') return res.end('PASSWORT=geheim');
     res.statusCode = req.url.startsWith('/api/') || req.url === '/favicon.ico' ? 200 : 404; res.end('{"name":"Kim"}');
   }).listen(0, '127.0.0.1', () => done(server));
@@ -29,13 +31,29 @@ async function check(page, ...args) {
     return result;
   } finally { server.closeAllConnections(); server.close(); }
 }
+// Ein fremder Server, der zählt, was trotz Schreibsperre bei ihm ankommt.
+async function leaks() {
+  const count = (list) => (server) => { server.on('request', (req) => { if (req.method === 'POST') list.push(req.url); }).on('upgrade', (req, socket) => {
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')}\r\n\r\n`);
+    socket.on('error', () => {}).on('data', (data) => { if ((data[0] & 15) < 8) list.push(req.url); }); }); return server; };
+  const foreign = []; const own = [];
+  const [far, near] = [count(foreign)(await serve('heil.html')), count(own)(await serve('sperre.html'))];
+  try {
+    const out = mkdtempSync(join(temp, 'lauf-'));
+    await run('node', [join(here, '../scripts/web.mjs'), `http://127.0.0.1:${near.address().port}/?fremd=127.0.0.1:${far.address().port}`, '--nur', 'klicks', '--out', out]);
+    return { foreign, own, tests: JSON.parse(readFileSync(join(out, 'lauf-1/ergebnis.json'), 'utf8')).tests };
+  } finally { for (const server of [far, near]) { server.closeAllConnections(); server.close(); } }
+}
 try {
-  const [bad, good, frozen] = await Promise.all([check('kaputt.html'), check('heil.html'), check('endlos.html', '--nur', 'klicks')]);
+  const [bad, good, frozen, lock] = await Promise.all([check('kaputt.html'), check('heil.html'), check('endlos.html', '--nur', 'klicks'), leaks()]);
   const titles = bad.funde.map(({ titel }) => titel).join('\n');
-  for (const part of [/als Code ausgeführt/, /sendet mehrfach/, /Fehlerseite 404/, /Failed to fetch/, /SyntaxError/, /sprengt das Layout/, /Speicher wächst/, /gibtsNicht/, /Link kann fremden Code/, /leitet auf fremde/, /\.env lesen/, /AWS-Schlüssel/, /steht „undefined“/, /reading 'x'/, /Speicher voll/, /Zugriff verboten/, /mehrfach übereinander/, /winzig/, /wo die Tastatur/, /nur mit der Maus/, /Bild schwarz/]) assert.match(titles, part);
+  for (const part of [/als Code ausgeführt/, /sendet mehrfach/, /Fehlerseite 404/, /Failed to fetch/, /SyntaxError/, /sprengt das Layout/, /Speicher wächst/, /gibtsNicht/, /Link kann fremden Code/, /leitet auf fremde/, /\.env lesen/, /AWS-Schlüssel/, /steht „undefined“/, /reading 'x'/, /Speicher voll/, /Zugriff verboten/, /mehrfach übereinander/, /winzig/, /wo die Tastatur/, /nur mit der Maus/, /Bild schwarz/, /imRahmen/, /imSchatten/, /nichtDa/, /Kein Tonausgang/, /reading 'symbol'/, /reading 'length'/, /reading 'axes'/, /Spielfeld weg/, /URI malformed/, /reading 'leben'/, /langsamem Netz/]) assert.match(titles, part);
   assert.deepEqual(good.funde.map(({ titel, beleg }) => `${titel}: ${beleg}`), []);
   assert.deepEqual(good.tests.filter(({ ergebnis }) => ergebnis !== 'ok'), []);
   assert.match(frozen.funde[0].titel, /friert ein/);
+  assert.deepEqual(lock.foreign, []);
+  assert.ok(lock.own.includes('/funk'), 'eigene WebSockets müssen weiter senden');
+  assert.match(lock.tests.find(({ id }) => id === 'blockiert').info, /neuer Tab/);
   await assert.rejects(run('node', [join(here, '../scripts/web.mjs'), 'https://example.com']), /nicht lokal/);
   console.log('alles bestanden');
 } finally { rmSync(temp, { recursive: true, force: true }); }
