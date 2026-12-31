@@ -21,7 +21,7 @@ const verdict = !ran.length ? 'Nicht getestet' : note >= 90 ? 'Bestanden' : note
 const number = Number(/^lauf-(\d+)$/.exec(basename(dir))?.[1] ?? 0);
 const older = number > 1 && join(dirname(dir), `lauf-${number - 1}`);
 let before = older && existsSync(join(older, 'ergebnis.json')) ? load(older) : null;
-if (before?.ziel !== run.ziel) before = null;
+if (before?.ziel !== run.ziel || before?.browser !== run.browser) before = null;
 const now = new Set(run.funde.map(({ id }) => id));
 const fixed = before?.funde.filter(({ id, test }) => !now.has(id) && ran.some((entry) => entry.id === test)) ?? [];
 
@@ -67,7 +67,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;font-weight:400;
 @media(max-width:760px){.fund,.paar{grid-template-columns:1fr}.halle{min-height:78svh}.zahl{font-size:min(${note === 100 ? 50 : 76}cqw,50svh)}th{width:36%}td,th{padding-right:12px}td:nth-child(2){width:74px}h3{font-size:22px}}
 @media print{.halle{min-height:460px}.blut{display:none}.nass .zahl{color:var(--blut)}}
 </style>
-<header class="halle"><div class="rand kopf" style="width:100%"><b>${logo.replace('<svg ', '<svg aria-hidden="true" ')}Crashtest</b><span>${esc(run.ziel)}</span><time datetime="${esc(run.datum)}">${new Date(run.datum).toLocaleString('de-DE', { dateStyle: 'long', timeStyle: 'short' })}</time></div>
+<header class="halle"><div class="rand kopf" style="width:100%"><b>${logo.replace('<svg ', '<svg aria-hidden="true" ')}Crashtest</b><span>${esc(run.ziel)}</span>${run.browser ? `<span>${esc(run.browser)}</span>` : ''}<time datetime="${esc(run.datum)}">${new Date(run.datum).toLocaleString('de-DE', { dateStyle: 'long', timeStyle: 'short' })}</time></div>
 <div class="bahn"><div class="rand"><strong class="zahl" role="img" aria-label="${note} von 100 Punkten">${note}</strong></div></div>
 <div class="fuss"><div class="rand"><h1>${verdict}</h1><p class="zahlen">${Object.keys(COST).map((level) => `<span><b>${count(level)}</b> ${level}</span>`).join('')}${before ? `<span>letzter Lauf <b>${score(before)}</b></span>` : ''}</p></div></div><canvas class="blut" aria-hidden="true"></canvas></header>
 <main class="rand">

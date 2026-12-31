@@ -6,14 +6,15 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { Frozen, openChrome, sleep } from './chrome.mjs';
+import { openBrowser, pickBrowser } from './browser.mjs';
+import { Frozen, sleep } from './chrome.mjs';
 
 const { values: opt, positionals: [target] } = parseArgs({ allowPositionals: true, options: {
-  'eigene-seite': { type: 'boolean' }, schreiben: { type: 'boolean' }, zeigen: { type: 'boolean' }, start: { type: 'string' },
+  'eigene-seite': { type: 'boolean' }, schreiben: { type: 'boolean' }, zeigen: { type: 'boolean' }, start: { type: 'string' }, browser: { type: 'string' },
   krass: { type: 'boolean' }, arbeiter: { type: 'string' }, platz: { type: 'string', default: '0' },
   seed: { type: 'string', default: '1' }, sekunden: { type: 'string' }, nur: { type: 'string' }, out: { type: 'string', default: 'crashtest-bericht' } } });
 const stop = (text) => { console.error(`crashtest: ${text}`); process.exit(2); };
-if (!target) stop('Aufruf: web.mjs <URL oder Datei> [--krass] [--zeigen] [--nur klicks,formulare] [--seed 1] [--sekunden 15] [--start "<js>"] [--eigene-seite] [--schreiben]');
+if (!target) stop('Aufruf: web.mjs <URL oder Datei> [--krass] [--zeigen] [--nur klicks,formulare] [--seed 1] [--sekunden 15] [--start "<js>"] [--browser brave] [--eigene-seite] [--schreiben]');
 const url = /^https?:/.test(target) ? new URL(target) : pathToFileURL(resolve(target));
 const isFile = url.protocol === 'file:';
 if (isFile && !existsSync(resolve(target))) stop(`${target} gibt es nicht`);
@@ -22,9 +23,12 @@ if (!local && !opt['eigene-seite']) stop(`${url.hostname} ist nicht lokal. Nur t
 const seconds = Number(opt.sekunden ?? (opt.krass ? 60 : 15));
 if (!(seconds > 0 && seconds <= 600)) stop('--sekunden muss zwischen 1 und 600 liegen');
 
+let browser;
+try { browser = pickBrowser(opt.browser); } catch (error) { stop(error.message); }
+
 const RISKY = /lösch|delete|remove|bezahl|\bpay|kauf|\bbuy|checkout|bestell|\border|abmeld|log ?out|sign ?out|publish|veröffentlich|kündig|subscri|überweis|transfer|spende|donate/i;
 const HOLD = 400; // Schreibende Anfragen hängen kurz, sonst sieht ein korrekt gesperrter Knopf wie ein Doppelversand aus.
-const report = { art: 'web', ziel: url.href, datum: new Date().toISOString(), seed: Number(opt.seed), tests: [], werte: [], funde: [], blockiert: [] };
+const report = { art: 'web', ziel: url.href, browser: browser.name, datum: new Date().toISOString(), seed: Number(opt.seed), tests: [], werte: [], funde: [], blockiert: [] };
 let out = opt.arbeiter && opt.out;
 for (let i = 1; !out; i++) if (!existsSync(join(opt.out, `lauf-${i}`))) out = join(opt.out, `lauf-${i}`);
 mkdirSync(out, { recursive: true });
@@ -90,14 +94,17 @@ const PROBE = `(() => {
 async function boot() {
   if (chrome) await chrome.close();
   crashed = false;
-  chrome = await openChrome({ headed: opt.zeigen, place: Number(opt.platz), onEvent });
+  chrome = await openBrowser(browser, { headed: opt.zeigen, place: Number(opt.platz), onEvent });
   await Promise.all(['Page', 'Runtime', 'Network', 'Inspector'].map((domain) => chrome.send(`${domain}.enable`)));
   mainFrame = (await chrome.send('Page.getFrameTree')).frameTree.frame.id;
   await chrome.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   await chrome.send('Browser.setDownloadBehavior', { behavior: 'deny' });
   await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: PROBE });
 }
-const size = (width, height) => chrome.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+async function size(width, height, mobile = false) {
+  const { error } = await chrome.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  if (error && width !== 1280) throw new Error(error.message); // Am falsch breiten Fenster wären alle Funde falsch
+}
 async function visit(link = url.href, rest = 300) {
   const load = new Promise((done) => { loaded = done; });
   const { loaderId, errorText } = await chrome.send('Page.navigate', { url: link }, 20000);
@@ -314,6 +321,7 @@ const TESTS = {
       value('Bildrate unter Last', `${fps} fps`); value('Längster Hänger', `${worst} ms`);
       if (fps < 40) await found('hoch', 'Die Bildrate bricht ein', `Im Mittel nur ${fps} Bilder pro Sekunde.`, { bild: false });
       if (worst > 1000) await found('mittel', 'Die Seite hängt kurz', `Für ${worst} ms kam kein neues Bild.`, { bild: false, sicher: false });
+      if (chrome.firefox) return `${steps} Aktionen in ${seconds} s, schwaches Gerät nicht geprüft, weil Firefox den Prozessor nicht bremsen kann`;
       await chrome.send('Emulation.setCPUThrottlingRate', { rate: 4 });
       await sleep(300); await frames(); await monkey(25, report.seed + 1);
       const slow = await frames();
@@ -323,6 +331,7 @@ const TESTS = {
     return `${steps} Aktionen in ${seconds} s`;
   }],
   speicher: ['Speicherleck', async () => {
+    if (chrome.firefox) return { offen: 'Firefox verrät seinen Speicherverbrauch nicht' };
     await open();
     const marks = [];
     for (let round = 0; round < 5; round++) {
@@ -496,7 +505,7 @@ const TESTS = {
     } finally { sabotage = null; }
   }],
   finger: ['Handy mit fünf Fingern', async () => {
-    const phone = (width, height) => chrome.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+    const phone = (width, height) => size(width, height, true);
     await phone(390, 844); await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     try {
       await open();
@@ -554,14 +563,15 @@ const TESTS = {
     } finally { mute = false; events = []; }
   })],
   fremd: ['Fremdes Land, große Schrift', async () => {
-    await chrome.send('Emulation.setTimezoneOverride', { timezoneId: 'Pacific/Kiritimati' }); await chrome.send('Emulation.setLocaleOverride', { locale: 'ar-EG' });
-    try { await open(); did('Gerät auf Arabisch und Zeitzone UTC+14 stellen'); await press(); await inspect('in fremder Sprache und Zeitzone'); }
+    const failed = [await chrome.send('Emulation.setTimezoneOverride', { timezoneId: 'Pacific/Kiritimati' }), await chrome.send('Emulation.setLocaleOverride', { locale: 'ar-EG' })].some(({ error }) => error);
+    if (!failed) try { await open(); did('Gerät auf Arabisch und Zeitzone UTC+14 stellen'); await press(); await inspect('in fremder Sprache und Zeitzone'); }
     finally { await chrome.send('Emulation.setTimezoneOverride', { timezoneId: '' }); await chrome.send('Emulation.setLocaleOverride', {}); }
     await size(390, 800); await open();
     if ((await wide(390)).length) return 'große Schrift übersprungen, die Seite ragt schon normal über den Rand';
     await chrome.evaluate(`document.documentElement.style.fontSize = '200%'; 1`); await sleep(200); did('Schriftgröße verdoppeln');
     const names = await wide(390);
     if (names.length) await found('niedrig', 'Große Schrift sprengt das Layout', 'Wer die Schrift vergrößert, muss seitlich scrollen.', { beleg: names.join('\n') });
+    if (failed) return { offen: 'nur große Schrift geprüft, dieser Browser kann Sprache und Zeitzone nicht umstellen' };
   }],
 };
 // Gruppen laufen gleichzeitig in eigenen Browsern. Was Zeit misst, läuft danach allein.
@@ -586,7 +596,7 @@ async function work() {
         events = []; trail = []; mute = false; sabotage = null;
         await size(1280, 800);
         const result = await run();
-        if (result?.offen) { ergebnis = 'offen'; info = result.offen; } else info = result ?? '';
+        if (result?.offen) { ergebnis = total() > before ? '' : 'offen'; info = result.offen; } else info = result ?? '';
       } catch (error) {
         if (!(error instanceof Frozen)) { ergebnis = 'offen'; info = `Test selbst gescheitert: ${error.message.split('\n')[0]}`; }
         else { await found('kritisch', crashed ? 'Der Tab stürzt ab' : 'Die Seite friert ein', 'Die Seite hat mindestens 8 Sekunden lang auf nichts reagiert. Der Nutzer kann nur noch den Tab schließen.', { key: `frozen ${name}`, bild: false }); info = 'abgebrochen, weil die Seite nicht mehr reagierte'; }
@@ -624,6 +634,6 @@ async function lead() {
   delete report.blockiert;
   const file = join(out, 'ergebnis.json');
   writeFileSync(file, JSON.stringify(report, null, 2));
-  console.log(`\n${report.funde.length} Funde. Ergebnis: ${resolve(file).replaceAll('\\', '/')}`);
+  console.log(`\n${browser.name}${browser.insteadOf ? `, weil sich ${browser.insteadOf} nicht fernsteuern lässt` : ''}\n${report.funde.length} Funde. Ergebnis: ${resolve(file).replaceAll('\\', '/')}`);
 }
 await (opt.arbeiter ? work() : lead());

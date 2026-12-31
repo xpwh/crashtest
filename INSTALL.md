@@ -13,7 +13,8 @@ git --version
 
 - Node must be 22 or newer. If Node or Git is missing or too old, say so and ask before you install or update it.
 - Look at `~/.claude/skills/crashtest`. If it exists and `git -C "$HOME/.claude/skills/crashtest" remote get-url origin` names `xpwh/crashtest`, go to "Update". If it exists and is something else, stop and ask. Never overwrite or delete it.
-- Website tests need Chrome or Edge. `CHROME=<path>` names a Chromium browser that is not found.
+- Website tests need a browser. Chrome is tested, other Chromium browsers should work, Firefox and its relatives are experimental. `CHROME=<path>` or `--browser <name or path>` picks one.
+- On Windows, `Crashtest-Setup.exe` from the releases page does the same for people who do not want a terminal. A folder that contains `.crashtest-setup` came from it: update by running it again, not with Git.
 
 ## 2. Install
 
@@ -40,7 +41,7 @@ It must end with `0 Funde`. Anything else: show the user the message, do not cla
 - What was installed, where, and what you could not check.
 - The skill appears in new sessions, in every project. They type `/crashtest` or ask for a stress test.
 - It clicks everything and submits forms, so it belongs on a local copy with test data.
-- Reports are in German. The Roblox scripts have not been tested in a real Studio yet.
+- Crashtest is a beta. Reports are in German. The Roblox scripts have not been tested in a real Studio yet.
 - For Roblox, Studio must be open with a place, and its MCP server connected to Claude Code. `claude mcp list` shows whether it is. Do not set it up without asking.
 - Crashtest may be used and changed for oneself and inside a company, but not passed on. See [LICENSE](LICENSE).
 

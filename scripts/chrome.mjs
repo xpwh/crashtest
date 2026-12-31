@@ -1,21 +1,13 @@
 // Steuert einen installierten Chromium-Browser über das DevTools-Protokoll. Keine Pakete nötig, Node 22 oder neuer.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export class Frozen extends Error {}
 
-const { env } = process;
-const PATHS = [env.CHROME,
-  ...[env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean).flatMap((base) => [`${base}/Google/Chrome/Application/chrome.exe`, `${base}/Microsoft/Edge/Application/msedge.exe`]),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
-
-export async function openChrome({ headed, place = 0, onEvent }) {
-  const path = PATHS.find((entry) => entry && existsSync(entry));
-  if (!path) throw new Error('Kein Chrome oder Edge gefunden. Pfad in der Umgebungsvariable CHROME angeben.');
+export async function openChrome({ path, headed, place = 0, onEvent }) {
   const profile = mkdtempSync(join(tmpdir(), 'crashtest-'));
   const child = spawn(path, [...(headed ? ['--window-size=1300,900', `--window-position=${place * 110},${place * 40}`] : ['--headless=new', '--hide-scrollbars']), '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--mute-audio', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });

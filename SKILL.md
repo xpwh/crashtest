@@ -33,9 +33,10 @@ node "SKILL/scripts/web.mjs" <URL oder HTML-Datei> [Optionen]
 | `--seed 7` | Andere Zufallsfolge. Gleiche Zahl, gleiche Eingaben. |
 | `--start "<js>"` | Läuft nach jedem Laden, etwa um den Startknopf zu drücken oder sich mit einem Testkonto anzumelden. |
 | `--eigene-seite` | Erlaubt eine nicht lokale Adresse. Nur nach Bestätigung durch den Nutzer. |
+| `--browser brave` | Browser nach Name oder Pfad, sonst Chrome oder der erste gefundene. Frag nicht danach, aber nimm den, den der Nutzer nennt. Firefox und Verwandte (Mullvad, Zen) sind experimentell. Zephium und DuckDuckGo lassen sich nicht fernsteuern, dort springt ein Chromium-Browser ein: Sag das dem Nutzer. |
 | `--schreiben` | Lässt Schreibanfragen an fremde oder nicht lokale Server durch. Nur wenn der Nutzer sagt, dass es ein Testsystem ist. |
 
-Ohne `--schreiben` werden solche Anfragen blockiert. Fehler, die nur daher kommen, zeigen das Verhalten bei Serverausfall. Der Lasttest läuft nur gegen lokale Server.
+Ohne `--schreiben` werden solche Anfragen blockiert. Ausnahme: WebSockets und Formulare, die einen neuen Tab öffnen, kommen durch. Sieh vor dem Start nach, ob das Projekt so etwas an echte Server schickt. Fehler, die nur daher kommen, zeigen das Verhalten bei Serverausfall. Der Lasttest läuft nur gegen lokale Server.
 
 Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 21 Tests:
 
