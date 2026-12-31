@@ -32,7 +32,7 @@ async function check(page, ...args) {
     if (process.argv.includes('--laut')) console.log(page, stdout);
     const result = JSON.parse(readFileSync(join(out, 'lauf-1/ergebnis.json'), 'utf8'));
     await run('node', [join(here, '../scripts/bericht.mjs'), join(out, 'lauf-1')]);
-    return result;
+    return { ...result, html: readFileSync(join(out, 'lauf-1/bericht.html'), 'utf8') };
   } finally { server.closeAllConnections(); server.close(); }
 }
 // Ein fremder Server, der zählt, was trotz Schreibsperre bei ihm ankommt.
@@ -51,6 +51,8 @@ async function leaks() {
 const PARTS = {
   async kaputt() {
     const bad = await check('kaputt.html');
+    assert.ok(!/<img src=data:,/.test(bad.html), 'Belege der Seite dürfen im Bericht nicht als HTML landen');
+    assert.match(bad.html, /Der Code benutzt „imRahmen“, das gibt es aber nicht/);
     const titles = bad.funde.map(({ titel }) => titel).join('\n');
     for (const part of [/als Code ausgeführt/, /sendet mehrfach/, /Fehlerseite 404/, /Failed to fetch/, /SyntaxError/, /sprengt das Layout/, /Speicher wächst/, /gibtsNicht/, /Link kann fremden Code/, /leitet auf fremde/, /\.env lesen/, /AWS-Schlüssel/, /steht „undefined“/, /reading 'x'/, /Speicher voll/, /Zugriff verboten/, /mehrfach übereinander/, /winzig/, /wo die Tastatur/, /nur mit der Maus/, /Bild schwarz/, /imRahmen/, /imSchatten/, /nichtDa/, /Kein Tonausgang/, /reading 'symbol'/, /reading 'length'/, /reading 'axes'/, /Spielfeld weg/, /URI malformed/, /reading 'leben'/, /langsamem Netz/, /zaehler is not defined/, /Vom Nutzer abgelehnt: Kamera/, /Countdown läuft ins Minus/, /noch die alte Seite/, /dynamically imported module/, /Regel gebrochen: Münzen nie unter 0/]) assert.match(titles, part);
     assert.ok(!/Totalausfall|Seite hat Inhalt/.test(titles), 'eingehaltene Regeln dürfen nicht gemeldet werden');

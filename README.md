@@ -93,9 +93,9 @@ Crashtest stops before it starts if a test could overwrite the save data of real
 
 ## The report
 
-<img src="media/funde.png" width="900" alt="Two findings from the report, each with steps to repeat it on the left and cause and fix on the right.">
+<img src="media/funde.png" width="900" alt="The report wall: every test that broke something has its own blood splat with the number of problems in it.">
 
-You get one HTML file. A big score from 0 to 100, painted in blood: the more broken, the more blood, and none left at 100. Under it, every problem with the steps to see it yourself and the cause and fix Claude found. Fix things, run it again, and it shows what you cleared and what is new. The picture above is the real report for a page I broke on purpose, [test/kaputt.html](test/kaputt.html).
+You get one HTML file. A big score from 0 to 100, painted in blood: the more broken, the more blood, and none left at 100. Below that is a wall where every test that broke something leaves its own splat, the bigger the worse. Click one to see its problems in plain words, with the steps to see them yourself and the cause and fix Claude found. One button copies everything as a task for Claude, and it shows how many points each repair wins back. Fix things, run it again, and it shows what you cleared and what is new. The picture above is the real report for a page I broke on purpose, [test/kaputt.html](test/kaputt.html).
 
 ## What can go wrong
 
