@@ -16,7 +16,7 @@ const score = ({ funde }) => {
 };
 const note = score(run);
 const ran = run.tests.filter(({ ergebnis }) => ergebnis !== 'offen');
-const verdict = !ran.length ? 'Nicht getestet' : note >= 90 ? 'Bestanden' : note >= 70 ? 'Angeschlagen' : note >= 40 ? 'Schwer beschädigt' : 'Totalschaden';
+const verdict = !ran.length ? 'Nicht getestet' : run.schnell && note >= 90 ? 'Schnelltest bestanden' : note >= 90 ? 'Bestanden' : note >= 70 ? 'Angeschlagen' : note >= 40 ? 'Schwer beschädigt' : 'Totalschaden';
 
 const number = Number(/^lauf-(\d+)$/.exec(basename(dir))?.[1] ?? 0);
 const older = number > 1 && join(dirname(dir), `lauf-${number - 1}`);
@@ -31,7 +31,7 @@ const funde = Object.keys(COST).flatMap((level) => run.funde.filter(({ schwere }
 const count = (level) => funde.filter(({ schwere }) => schwere === level).length;
 
 const item = (fund, i) => `<article class="fund ${fund.schwere}"><header><span class="stufe">${fund.schwere}</span><h3>${esc(fund.titel)}</h3>
-<p class="info">${fund.sicher === false ? 'Verdacht, noch nicht bestätigt. ' : ''}${fund.mal > 1 ? `${fund.mal}-mal aufgetreten. ` : ''}${before && !before.funde.some(({ id }) => id === fund.id) ? 'Neu seit dem letzten Lauf.' : ''}</p></header>
+<p class="info">${fund.sicher === false ? (fund.wiederholt === false ? 'Unsicher: Beim zweiten Versuch trat es nicht wieder auf. ' : 'Verdacht, noch nicht bestätigt. ') : fund.wiederholt ? 'Beim zweiten Versuch bestätigt. ' : ''}${fund.mal > 1 ? `${fund.mal}-mal aufgetreten. ` : ''}${before && !before.funde.some(({ id }) => id === fund.id) ? 'Neu seit dem letzten Lauf.' : ''}</p></header>
 <div class="text"><p class="was">${esc(fund.passiert)}</p>
 <div class="paar"><section><h4>So passiert es</h4><ol>${(fund.schritte ?? []).map((step) => `<li>${esc(step)}</li>`).join('')}</ol></section>
 <section class="fix"><h4>So wird es behoben</h4>${fund.ursache ? `<p>${esc(fund.ursache)}</p>` : ''}<p>${esc(fund.fix || 'Noch keine Lösung eingetragen.')}</p>${fund.datei ? `<code>${esc(fund.datei)}</code>` : ''}</section></div>
@@ -69,7 +69,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;font-weight:400;
 </style>
 <header class="halle"><div class="rand kopf" style="width:100%"><b>${logo.replace('<svg ', '<svg aria-hidden="true" ')}Crashtest</b><span>${esc(run.ziel)}</span>${run.browser ? `<span>${esc(run.browser)}</span>` : ''}<time datetime="${esc(run.datum)}">${new Date(run.datum).toLocaleString('de-DE', { dateStyle: 'long', timeStyle: 'short' })}</time></div>
 <div class="bahn"><div class="rand"><strong class="zahl" role="img" aria-label="${note} von 100 Punkten">${note}</strong></div></div>
-<div class="fuss"><div class="rand"><h1>${verdict}</h1><p class="zahlen">${Object.keys(COST).map((level) => `<span><b>${count(level)}</b> ${level}</span>`).join('')}${before ? `<span>letzter Lauf <b>${score(before)}</b></span>` : ''}</p></div></div><canvas class="blut" aria-hidden="true"></canvas></header>
+<div class="fuss"><div class="rand"><h1>${verdict}</h1><p class="zahlen">${Object.keys(COST).map((level) => `<span><b>${count(level)}</b> ${level}</span>`).join('')}${run.schnell ? `<span>Schnelltest, <b>${ran.length}</b> von ${run.tests.length} Prüfungen</span>` : ''}${before && !before.schnell === !run.schnell ? `<span>letzter Lauf <b>${score(before)}</b></span>` : ''}</p></div></div><canvas class="blut" aria-hidden="true"></canvas></header>
 <main class="rand">
 <section><h2>${funde.length ? 'Schäden' : 'Keine Schäden gefunden'}</h2>${funde.map(item).join('') || `<p class="was">${ran.length} Prüfungen liefen durch, ohne dass etwas nachgab.</p>`}</section>
 ${fixed.length ? `<section><h2>Seit dem letzten Lauf behoben</h2><ul class="weg">${fixed.map(({ titel }) => `<li>${esc(titel)}</li>`).join('')}</ul></section>` : ''}

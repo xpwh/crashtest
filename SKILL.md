@@ -27,6 +27,7 @@ node "SKILL/scripts/web.mjs" <URL oder HTML-Datei> [Optionen]
 | Option | Wirkung |
 |---|---|
 | `--zeigen` | Sichtbarer Browser, jeder Treffer wird markiert. Nimm sie, wenn der Nutzer zusehen will oder das Spiel WebGL nutzt. |
+| `--schnell` | Nur die 12 wichtigsten Tests, dazu `regeln`, falls es eine Regeldatei gibt. Nimm sie nach kleinen Änderungen. Sie ersetzt keinen vollen Lauf: Sag dem Nutzer, dass der Rest offen blieb. |
 | `--krass` | Härteste Stufe: Zufallsaffe 60 Sekunden mit drei Zufallsfolgen, bis 150 Unterseiten, 2000 Aufrufe mit 100 gleichzeitig. |
 | `--nur klicks,formulare` | Nur diese Tests, Namen siehe unten |
 | `--sekunden 120` | Dauer des Zufallsaffen, Standard 15. Für Spiele 60 oder mehr. |
@@ -63,6 +64,8 @@ Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 32 Te
 
 Danach sieht der Tester den sichtbaren Text nach `undefined`, `NaN` und `[object Object]` durch.
 
+Danach löst das Skript jeden schweren Fund ein zweites Mal aus, mit weniger Browsern gleichzeitig. `wiederholt: true` heißt, er kam wieder. Bei `wiederholt: false` war es vielleicht Zufall oder Überlast, der Fund steht dann auf `"sicher": false`.
+
 ### Eigene Regeln
 
 Das Skript kennt die Spielregeln nur, wenn sie jemand aufschreibt. Bei einem Spiel, Shop oder allem mit Punkten und Beständen: Lies den Code, schreibe die Regeln in `crashtest-regeln.txt` im Projektordner und zeige sie dem Nutzer. Eine Regel je Zeile, `#` leitet einen Kommentar ein:
@@ -86,7 +89,7 @@ Regeln ersetzen das Spielen nicht. Spiele deshalb die Kernabläufe selbst durch,
 
 Das Skript schreibt `crashtest-bericht/lauf-N/ergebnis.json`. Ein Fund ohne Ursache ist nur ein Symptom. Für jeden:
 
-1. Stelle ihn nach. Bei `"sicher": false` entscheidest du: bestätigt, dann auf `true` setzen, oder Fehlalarm, dann löschen und den Eintrag in `tests` auf `ok` setzen, wenn dort sonst nichts gefunden wurde.
+1. Stelle ihn nach, außer `wiederholt` ist `true`. Bei `"sicher": false` entscheidest du: bestätigt, dann auf `true` setzen, oder Fehlalarm, dann löschen und den Eintrag in `tests` auf `ok` setzen, wenn dort sonst nichts gefunden wurde.
 2. Lies den Quelltext und trage ein: `ursache` (ein bis zwei Sätze), `fix` (die konkrete Änderung, kein "Validierung verbessern"), `datei` (`pfad:zeile`).
 3. Fasse Funde mit derselben Ursache zusammen.
 4. Passe `schwere` an den echten Schaden an und schreibe `titel` so, dass der Nutzer ihn ohne Fachwissen versteht.

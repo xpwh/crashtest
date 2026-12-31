@@ -52,7 +52,9 @@ Start a new session and type `/crashtest`. It works in every project. Needs Node
 - **Devices:** five fingers, rotation, keyboard only, Arabic locale, doubled text size.
 - **Endurance:** random play with frame rate, memory leaks, many visitors at once.
 
-`--krass` turns it up. `--zeigen` lets you watch.
+Every serious finding is triggered a second time. If it does not come back, the report marks it as unsure.
+
+`--schnell` runs only the 12 most important tests, plus your own rules. That took 26 seconds on my small solid page and about a minute on the broken one, because of the second check. `--krass` turns it up. `--zeigen` lets you watch.
 
 ### Browsers
 
@@ -84,6 +86,8 @@ Through the Roblox Studio MCP server:
 - **Missing files:** images, sounds, meshes and animations that are deleted or not shared.
 - **Bot:** runs, jumps, uses tools and prompts on its own.
 
+With the owner's explicit yes (see the [guide](roblox/ANLEITUNG.md)), harder tests in `roblox/hart/`: flooding every remote like an exploiter to see whether the server validates, dropping parts of the map, part floods, a 20 second server stall, a memory climb, mass death, gravity flips, and a full eight-player server with churn. Each one is locked until the owner confirms it in chat.
+
 It stops first if the test could overwrite real player data.
 
 ## The report
@@ -96,12 +100,14 @@ One HTML file. Run it again after fixing and it shows what is gone and what is n
 
 ## What can go wrong
 
-- **The Roblox scripts have never run in a real Studio.** Most were only tested against stand-ins. The 13 newest (tests 14 to 26 in the [guide](roblox/ANLEITUNG.md)) have never run at all, I only checked their structure and looked up the functions they use. Expect some of them to need changes.
+- **The Roblox scripts have never run in a real Studio.** Most were only tested against stand-ins. The 21 newest (tests 14 to 26 and the eight in `roblox/hart/`) have never run at all, I only checked their structure and looked up the functions they use. Expect some of them to need changes.
 - The website part is tested on two small pages of my own, one broken and one solid, not on large projects.
 - Without `--schreiben`, Crashtest blocks form posts, WebSocket messages and other writes to foreign servers, and closes new tabs. This is tested in Chrome only, not in Firefox and its relatives.
 - Your own rules read the visible text or global variables. Coins drawn on a canvas and kept in a module stay invisible to them, and the report then says so.
 - Slow data stores cannot be simulated in Roblox, only failing ones.
 - Buttons inside iframes from another site are not clicked on purpose.
+- An unsure finding still costs full points until you or Claude confirm or delete it.
+- The second check runs right after the first, on the same computer. A finding that comes back is repeatable, but can still be a false alarm.
 - The score only counts tests that ran. A run with a single test can still look good.
 - It clicks everything and submits forms. Point it at a local copy with test data, not at your real database.
 - 100 points means that nothing broke in these tests, not that there are no bugs or security holes.

@@ -12,16 +12,17 @@ import { Frozen, sleep } from './chrome.mjs';
 
 const { values: opt, positionals: [target] } = parseArgs({ allowPositionals: true, options: {
   'eigene-seite': { type: 'boolean' }, schreiben: { type: 'boolean' }, zeigen: { type: 'boolean' }, start: { type: 'string' }, browser: { type: 'string' },
-  krass: { type: 'boolean' }, arbeiter: { type: 'string' }, platz: { type: 'string', default: '0' },
+  krass: { type: 'boolean' }, schnell: { type: 'boolean' }, arbeiter: { type: 'string' }, suche: { type: 'string' }, platz: { type: 'string', default: '0' },
   seed: { type: 'string', default: '1' }, sekunden: { type: 'string' }, regeln: { type: 'string' }, nur: { type: 'string' }, out: { type: 'string', default: 'crashtest-bericht' } } });
 const stop = (text) => { console.error(`crashtest: ${text}`); process.exit(2); };
-if (!target) stop('Aufruf: web.mjs <URL oder Datei> [--krass] [--zeigen] [--nur klicks,formulare] [--seed 1] [--sekunden 15] [--start "<js>"] [--regeln crashtest-regeln.txt] [--browser brave] [--eigene-seite] [--schreiben]');
+if (!target) stop('Aufruf: web.mjs <URL oder Datei> [--schnell | --krass] [--zeigen] [--nur klicks,formulare] [--seed 1] [--sekunden 15] [--start "<js>"] [--regeln crashtest-regeln.txt] [--browser brave] [--eigene-seite] [--schreiben]');
 const url = /^https?:/.test(target) ? new URL(target) : pathToFileURL(resolve(target));
 const isFile = url.protocol === 'file:';
 if (isFile && !existsSync(resolve(target))) stop(`${target} gibt es nicht`);
 const local = isFile || /^(localhost|127\.0\.0\.1|\[::1\]|.+\.localhost)$/.test(url.hostname);
 if (!local && !opt['eigene-seite']) stop(`${url.hostname} ist nicht lokal. Nur testen, was dem Nutzer gehört. Nach seiner Bestätigung mit --eigene-seite starten.`);
-const seconds = Number(opt.sekunden ?? (opt.krass ? 60 : 15));
+if (opt.schnell && opt.krass) stop('--schnell und --krass schließen sich aus');
+const seconds = Number(opt.sekunden ?? (opt.krass ? 60 : opt.schnell ? 5 : 15));
 if (!(seconds > 0 && seconds <= 600)) stop('--sekunden muss zwischen 1 und 600 liegen');
 
 // Spielregeln des Nutzers, eine je Zeile: „Münzen nie unter 0“, „Fehler nie sichtbar“ oder „Name = JavaScript, das stimmen muss“.
@@ -46,7 +47,7 @@ const RISKY = /lösch|delete|remove|bezahl|\bpay|kauf|\bbuy|checkout|bestell|\bo
 const HOLD = 400; // Schreibende Anfragen hängen kurz, sonst sieht ein korrekt gesperrter Knopf wie ein Doppelversand aus.
 // Läuft in jeder Seite, jedem Rahmen und jedem Worker: WebSockets an andere Server verbinden sich, senden aber nichts.
 const GUARD = opt.schreiben ? '' : `if (globalThis.WebSocket) { const Real = WebSocket; WebSocket = class WebSocket extends Real { send(data) { if (${local && !isFile} && new URL(this.url).host === ${JSON.stringify(url.host)}) return super.send(data); console.debug('crashtest-gesperrt ' + this.url); } }; }`;
-const report = { art: 'web', ziel: url.href, browser: browser.name, datum: new Date().toISOString(), seed: Number(opt.seed), tests: [], werte: [], funde: [], blockiert: [] };
+const report = { art: 'web', ziel: url.href, browser: browser.name, datum: new Date().toISOString(), seed: Number(opt.seed), schnell: opt.schnell, tests: [], werte: [], funde: [], blockiert: [] };
 let out = opt.arbeiter && opt.out;
 for (let i = 1; !out; i++) if (!existsSync(join(opt.out, `lauf-${i}`))) out = join(opt.out, `lauf-${i}`);
 mkdirSync(out, { recursive: true });
@@ -169,14 +170,23 @@ async function shot(id) {
     if (data) { writeFileSync(join(out, name), Buffer.from(data, 'base64')); return name; }
   } catch { /* eingefrorene Seite liefert kein Bild */ }
 }
-async function found(schwere, titel, passiert, { key = titel, beleg = '', sicher = true, bild = true, schritte = setting ? [setting, ...trail] : [...trail] } = {}) {
+// Zweite Prüfung: --suche nennt die Funde als test:id. Sind alle wieder da, ist der Test fertig.
+class Confirmed extends Error {}
+let again = new Set();
+function confirm(id) {
+  again.add(id);
+  const wantedIds = opt.suche?.split(',').filter((pair) => pair.startsWith(`${phase}:`)).map((pair) => pair.split(':')[1]);
+  if (wantedIds?.length && wantedIds.every((entry) => again.has(entry))) throw new Confirmed();
+}
+async function found(schwere, titel, passiert, { key = titel, beleg = '', sicher = true, bild = true, schritte = setting ? [setting, ...trail] : [...trail], abbruch } = {}) {
   const id = createHash('sha1').update(key.replace(/\d+/g, '#')).digest('hex').slice(0, 8);
   const old = report.funde.find((fund) => fund.id === id);
-  if (old) { old.mal++; return; }
-  const fund = { id, test: phase, schwere, sicher, titel, passiert, schritte, beleg: beleg.slice(0, 900), mal: 1, ursache: '', fix: '', datei: '' };
-  fund.bild = bild ? await shot(id) : undefined;
+  if (old) { old.mal++; confirm(id); return; }
+  const fund = { id, test: phase, schwere, sicher, titel, passiert, schritte, beleg: beleg.slice(0, 900), mal: 1, ursache: '', fix: '', datei: '', abbruch };
+  fund.bild = bild && !opt.suche ? await shot(id) : undefined;
   report.funde.push(fund);
-  console.log(`  [${schwere}] ${titel}`);
+  if (!opt.suche) console.log(`  [${schwere}] ${titel}`);
+  confirm(id);
 }
 
 const SEEN = `(el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })`;
@@ -761,7 +771,11 @@ const TESTS = {
         await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         return Math.round(performance.now() - begin); })()`);
       await inspect('nach dem Ereignissturm');
-      if (ms > 3000) await found('mittel', 'Ein Ereignissturm legt die Seite lahm', `${ms} ms lang ging nichts mehr.`, { sicher: false });
+      // Auf einem ausgelasteten Rechner kann allein der Prozessor den Stoß bremsen. Deshalb zählt nur, wenn die Seite auch danach noch zäh bleibt.
+      if (ms > 3000) {
+        const after = await chrome.evaluate(`(async () => { const t = performance.now(); for (let i = 0; i < 4; i++) await new Promise((done) => requestAnimationFrame(done)); return Math.round(performance.now() - t); })()`).catch(() => 9999);
+        if (after > 900) await found('mittel', 'Ein Ereignissturm legt die Seite lahm', `${ms} ms lang ging nichts mehr, danach blieb die Seite ${after} ms zäh.`, { sicher: false });
+      }
       const dialogs = await chrome.evaluate(`[...document.querySelectorAll('dialog[open], [role=dialog], [aria-modal=true]')].filter(${SEEN}).length`);
       if (dialogs > 1) await found('mittel', 'Fenster öffnen sich mehrfach übereinander', `${dialogs} Fenster liegen gleichzeitig auf der Seite.`);
       return `fertig nach ${ms} ms`;
@@ -838,12 +852,14 @@ const TESTS = {
   }],
 };
 // Gruppen laufen gleichzeitig in eigenen Browsern. Was Zeit misst, läuft danach allein.
-const GROUPS = [['kalender'], ['spielstand', 'tastatur'], ['klicks', 'offline', 'server', 'sturm'], ['speicher', 'voll', 'grafik', 'zurueck'], ['tabs', 'dateien', 'controller', 'langsam'], ['laden', 'breiten', 'fenster', 'seiten', 'adressen', 'tueren'], ['formulare', 'ton'], ['sprung', 'finger', 'fremd'], ['werbeblocker', 'rechte', 'update', 'regeln'], ['affe'], ['last']];
+const GROUPS = [['kalender'], ['spielstand', 'tastatur'], ['klicks', 'sturm'], ['server'], ['speicher', 'voll', 'grafik', 'zurueck'], ['tabs', 'dateien', 'controller', 'langsam'], ['laden', 'breiten', 'fenster', 'seiten', 'adressen', 'tueren'], ['formulare', 'ton', 'offline'], ['sprung', 'finger', 'fremd'], ['werbeblocker', 'rechte', 'update', 'regeln'], ['affe'], ['last']];
 // Mehr Browser als das überlasten den Rechner, und dann wirkt eine gesunde Seite eingefroren.
-const AT_ONCE = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
+const AT_ONCE = Number(process.env.CRASHTEST_BROWSER) || Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
 const ALONE = 2;
+// Was bei kleinen Änderungen am ehesten kaputtgeht und schnell geprüft ist.
+const QUICK = ['laden', 'breiten', 'klicks', 'formulare', 'offline', 'server', 'spielstand', 'seiten', 'tueren', 'sturm', 'tastatur', ...(rules.length ? ['regeln'] : []), 'affe'];
 
-const wanted = opt.nur?.split(',') ?? Object.keys(TESTS);
+const wanted = opt.nur?.split(',') ?? (opt.schnell ? QUICK : Object.keys(TESTS));
 for (const name of wanted) if (!TESTS[name]) stop(`Test „${name}“ gibt es nicht. Vorhanden: ${Object.keys(TESTS).join(', ')}`);
 
 async function work() {
@@ -858,39 +874,69 @@ async function work() {
       const before = total();
       let info = ''; let ergebnis = '';
       try {
-        events = []; trail = []; setting = ''; mute = false; sabotage = null;
+        events = []; trail = []; again = new Set(); setting = ''; mute = false; sabotage = null;
         await size(1280, 800);
         const result = await run();
         if (result?.offen) { ergebnis = total() > before ? '' : 'offen'; info = result.offen; } else info = result ?? '';
       } catch (error) {
+        if (error instanceof Confirmed) continue;
         if (!(error instanceof Frozen)) { ergebnis = 'offen'; info = `Test selbst gescheitert: ${error.message.split('\n')[0]}`; }
-        else { await found('kritisch', crashed ? 'Der Tab stürzt ab' : 'Die Seite friert ein', 'Die Seite hat mindestens 8 Sekunden lang auf nichts reagiert. Der Nutzer kann nur noch den Tab schließen.', { key: `frozen ${name}`, bild: false }); info = 'abgebrochen, weil die Seite nicht mehr reagierte'; }
+        else { await found('kritisch', crashed ? 'Der Tab stürzt ab' : 'Die Seite friert ein', 'Die Seite hat mindestens 8 Sekunden lang auf nichts reagiert. Der Nutzer kann nur noch den Tab schließen.', { key: `frozen ${name}`, bild: false, abbruch: true }).catch((done) => { if (!(done instanceof Confirmed)) throw done; }); info = 'abgebrochen, weil die Seite nicht mehr reagierte'; }
         await boot();
       }
       report.tests.push({ id: name, name: title, ergebnis: ergebnis || (total() > before ? 'fund' : 'ok'), info });
-      console.log(`${title}: ${report.tests.at(-1).ergebnis} (${Math.round((Date.now() - begin) / 1000)} s)`);
+      if (!opt.suche) console.log(`${title}: ${report.tests.at(-1).ergebnis} (${Math.round((Date.now() - begin) / 1000)} s)`);
       save();
     }
   } finally { save(); await chrome?.close(); }
 }
 
-async function lead() {
+// Startet die Tests in ihren Gruppen und gibt zurück, was die Browser gefunden haben.
+async function runGroups(chosen, folder, atOnce, extra = []) {
   const parts = [];
   const start = (names, i) => new Promise((done) => {
-    const file = resolve(out, `arbeiter-${i}.json`);
+    const file = resolve(folder, `arbeiter-${i}.json`);
     parts.push({ names, file });
     const skip = new Set(['nur', 'out', 'arbeiter', 'platz']);
     const pass = Object.entries(opt).filter(([name]) => !skip.has(name)).flatMap(([name, value]) => (value === true ? [`--${name}`] : [`--${name}`, value]));
-    spawn(process.execPath, [fileURLToPath(import.meta.url), target, ...pass, '--nur', names.join(), '--out', out, '--arbeiter', file, '--platz', String(i)], { stdio: 'inherit', windowsHide: true }).on('close', done);
+    spawn(process.execPath, [fileURLToPath(import.meta.url), target, ...pass, '--nur', names.join(), '--out', folder, '--arbeiter', file, '--platz', String(i), ...extra], { stdio: 'inherit', windowsHide: true }).on('close', done);
   });
-  const groups = GROUPS.map((group, i) => [group.filter((name) => wanted.includes(name)), i]).filter(([group]) => group.length);
+  const groups = GROUPS.map((group, i) => [group.filter((name) => chosen.includes(name)), i]).filter(([group]) => group.length);
   const together = groups.filter(([, i]) => i < GROUPS.length - ALONE);
-  await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (together.length) await start(...together.shift()); }));
+  await Promise.all(Array.from({ length: atOnce }, async () => { while (together.length) await start(...together.shift()); }));
   for (const [group, i] of groups.filter(([, i]) => i >= GROUPS.length - ALONE)) await start(group, i);
-  const results = new Map(); const blockiert = new Set();
-  for (const { names, file } of parts) {
+  return parts.map(({ names, file }) => {
     const part = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { tests: [], werte: [], funde: [], blockiert: [] };
     rmSync(file, { force: true });
+    return { names, part };
+  });
+}
+
+// Löst jeden schweren Fund ein zweites Mal aus, mit weniger Browsern. Was nicht wiederkommt, kann an Zufall oder Überlast gelegen haben.
+async function checkAgain() {
+  const severe = report.funde.filter(({ schwere, sicher }) => sicher && (schwere === 'kritisch' || schwere === 'hoch'));
+  if (!severe.length) return;
+  console.log(`\nZweite Prüfung: ${severe.length} schwere Funde`);
+  const folder = join(out, 'zweite-pruefung');
+  mkdirSync(folder, { recursive: true });
+  const parts = await runGroups([...new Set(severe.map(({ test }) => test))], folder, Math.max(1, Math.floor(AT_ONCE / 2)), ['--suche', severe.map(({ test, id }) => `${test}:${id}`).join()]);
+  rmSync(folder, { recursive: true, force: true });
+  const back = new Set(parts.flatMap(({ part }) => part.funde.map(({ id }) => id)));
+  for (const fund of severe) { fund.wiederholt = back.has(fund.id); fund.sicher = fund.wiederholt; }
+  const unsure = severe.filter(({ wiederholt }) => !wiederholt);
+  // Der erste Versuch brach beim Einfrieren ab. Lief der zweite durch, zählt, was er gefunden hat.
+  for (const { test } of unsure.filter(({ abbruch }) => abbruch)) for (const { part } of parts) {
+    const full = part.tests.find(({ id }) => id === test);
+    if (!full) continue;
+    report.tests.find(({ id }) => id === test).info = `erst beim zweiten Versuch durchgelaufen${full.info ? `: ${full.info}` : ''}`;
+    for (const fund of part.funde) if (fund.test === test && !report.funde.some(({ id }) => id === fund.id)) report.funde.push(fund);
+  }
+  console.log(`${severe.length - unsure.length} bestätigt${unsure.length ? `, unsicher:\n${unsure.map(({ titel }) => `  ${titel}`).join('\n')}` : ''}`);
+}
+
+async function lead() {
+  const results = new Map(); const blockiert = new Set();
+  for (const { names, part } of await runGroups(wanted, out, AT_ONCE)) {
     for (const name of names) results.set(name, part.tests.find(({ id }) => id === name) ?? { id: name, name: TESTS[name][0], ergebnis: 'offen', info: 'Browser vorzeitig beendet' });
     for (const fund of part.funde) { const old = report.funde.find(({ id }) => id === fund.id); if (old) old.mal += fund.mal; else report.funde.push(fund); }
     report.werte.push(...part.werte); part.blockiert.forEach((line) => blockiert.add(line));
@@ -898,8 +944,11 @@ async function lead() {
   report.tests = Object.keys(TESTS).map((name) => results.get(name) ?? { id: name, name: TESTS[name][0], ergebnis: 'offen', info: 'nicht ausgewählt' });
   if (blockiert.size) report.tests.push({ id: 'blockiert', name: 'Schreibende Anfragen', ergebnis: 'offen', info: `absichtlich blockiert: ${[...blockiert].slice(0, 5).join(', ')}` });
   delete report.blockiert;
+  await checkAgain();
   const file = join(out, 'ergebnis.json');
   writeFileSync(file, JSON.stringify(report, null, 2));
   console.log(`\n${browser.name}${browser.insteadOf ? `, weil sich ${browser.insteadOf} nicht fernsteuern lässt` : ''}\n${report.funde.length} Funde. Ergebnis: ${resolve(file).replaceAll('\\', '/')}`);
 }
 await (opt.arbeiter ? work() : lead());
+// Alte Wartezeiten hielten den Prozess sonst noch viele Sekunden offen. Vorher muss die Ausgabe draußen sein.
+process.stdout.write('', () => process.exit());

@@ -81,6 +81,27 @@ Diese Tests laufen ebenfalls im Edit-Datamodel ohne offenen Playtest. 25 und 26 
 
 **Zu 25:** Das Skript kennt Kauf, Tausch und Rundenstart des Spiels nicht. Suche die Serverfunktion dafür im Code und trage ihren Aufruf in `EIGENER_MOMENT` ein, etwa `require(game.ServerScriptService.Shop).kaufen(player, "Schwert")`. Wiederhole den Lauf für jede. Prüfe danach im Code: Ist das Geld weg und der Gegenstand nie angekommen? Hat beim Tausch einer beides und der andere nichts? Wartet die Runde ewig auf den, der fehlt? Bleibt `EIGENER_MOMENT` leer, trage diesen Teil als `offen` ein.
 
+## Harte Tests (nur mit Zustimmung des Besitzers)
+
+Die Skripte in [hart/](hart/) können den Server überlasten, Studio zum Hängen bringen oder deinen PC an die Speichergrenze treiben. `remoteflut.luau` lässt sich außerdem wie ein Exploiter aufführen und macht den Charakter des Testers kurz unspielbar. Darum ist das genau der Teil, der Angriffe aus Spielersicht abdeckt und zeigt, wie gut sich dein Spiel schützt.
+
+Jedes dieser Skripte ist gesperrt und gibt nur eine `Gesperrt: ...`-Meldung zurück, bis **der Besitzer des Spiels im Chat ausdrücklich Ja zu genau diesem Test sagt.** Erst dann trägst du oben in der Datei `BESTAETIGT = "JA"` und `PLATZ = <PlaceId aus scan.luau>` ein. Starte sie nie von allein und nie, wenn jemand anderes als der Besitzer zustimmt. Lass den Nutzer vorher speichern. Solange ein Test nicht bestätigt ist, bleibt er `offen`.
+
+| Nr. | Test | Skript | Datamodel | Was passiert |
+|---|---|---|---|---|
+| 27 | Remote-Flut | `hart/remoteflut.luau` | Client | Feuert alle Remotes gleichzeitig und ohne Pause mit Unsinn. Schlecht: `geaendert` ist nicht leer, `charakterLebt` ist falsch, der Server wirft Fehler oder `takt` bricht ein |
+| 28 | Teileflut | `hart/teileflut.luau` | Server | Immer mehr lose Teile, bis der Takt einbricht. Schlecht: `eingebrochenBei` ist klein, `nachher` erholt sich nicht |
+| 29 | Abriss | `hart/abriss.luau` | Server | Löscht wellenweise zufällige Teile der Karte. Schlecht: `steigtNochEin` ist falsch, `fehler` ist nicht leer |
+| 30 | Stillstand | `hart/stillstand.luau` | Server | Hält den Server bis zu 20 s an. Schlecht: `lebt` ist falsch, `takt` erholt sich nicht |
+| 31 | Speicherfresser | `hart/speicherfresser.luau` | Server | Belegt stufenweise Arbeitsspeicher. Schlecht: `takt` bricht lange vor `HOECHSTENS_MB` ein, `nachher` bleibt unten |
+| 32 | Massensterben | `hart/massensterben.luau` | Server | Tötet zehnmal alles Lebende zugleich. Schlecht: `haengt`, `instanzen` wächst jede Runde |
+| 33 | Naturgewalt | `hart/naturgewalt.luau` | Server | Keine, zehnfache und umgekehrte Schwerkraft. Schlecht: `lebtDanach` ist falsch, `nachher` erholt sich nicht |
+| 34 | Voller Server | `hart/vollerserver.luau` | Edit, KEIN Playtest | Acht Spieler, dann wechselt mehrmals die Hälfte. Schlecht: `angekommen` kleiner als erwartet, `takt` bricht ein, `problem` gesetzt |
+
+**Zu 27:** Führe `server.luau` davor und danach aus und vergleiche. Der eigentliche Fund steckt dort: Ändern sich Geld, Leben oder Tempo durch die Flut, bestimmt der Client Werte, die der Server übernehmen muss. Das ist `kritisch`. Kreise das Remote danach mit `remotes.luau` und `NUR` ein.
+
+`vollerserver.luau` legt kurz `CrashtestVoll` in ServerScriptService an, prüfe hinterher, dass es weg ist.
+
 ## 3. Ergebnis
 
 Lege `crashtest-bericht/lauf-N/ergebnis.json` an, N ist die nächste freie Zahl:
@@ -91,6 +112,6 @@ Lege `crashtest-bericht/lauf-N/ergebnis.json` an, N ist die nächste freie Zahl:
   "werte": [{ "name": "Gegner bis zum Einbruch", "wert": "200" }], "funde": [] }
 ```
 
-Trage den Scan und alle 26 Tests unter `tests` ein, ausgelassene als `offen`. Volle Server mit echten Spielern bleiben immer `offen`.
+Trage den Scan, alle 26 Tests und die bestätigten harten Tests unter `tests` ein, ausgelassene als `offen`. Volle Server mit echten Spielern bleiben immer `offen`.
 
 Weiter mit Abschnitt 3 der [SKILL.md](../SKILL.md).
