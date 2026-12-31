@@ -32,7 +32,7 @@ Install Crashtest for me. Follow https://raw.githubusercontent.com/xpwh/crashtes
 git clone https://github.com/xpwh/crashtest "$HOME/.claude/skills/crashtest"
 ```
 
-**Optional, for Windows:** if you prefer clicking, download [Crashtest-Setup.exe](https://github.com/xpwh/crashtest/releases/download/v0.1.0-beta/Crashtest-Setup.exe) and click Install. You do not need it, it does the same as the ways above. It downloads this repository into `~/.claude/skills/crashtest` and does one short test run. It is not signed, so Windows may warn you about an unknown publisher. The source is in [installer/](installer/Setup.cs).
+**Optional, for Windows:** if you prefer clicking, download [Crashtest-Setup.exe](https://github.com/xpwh/crashtest/releases/download/v0.2.0-beta/Crashtest-Setup.exe) and click Install. You do not need it, it does the same as the ways above. It downloads this repository into `~/.claude/skills/crashtest` and does one short test run. It is not signed, so Windows may warn you about an unknown publisher. The source is in [installer/](installer/Setup.cs).
 
 Start a new session and type `/crashtest`. It works in every project. Needs Node 22 and a browser.
 
