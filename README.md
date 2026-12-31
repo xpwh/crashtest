@@ -18,9 +18,7 @@ Crashtest behaves like the worst user you will ever have. It gives your project 
 
 ## Install
 
-**Windows:** download [Crashtest-Setup.exe](https://github.com/xpwh/crashtest/releases/download/v0.1.0-beta/Crashtest-Setup.exe) and click Install. It only installs the skill: it downloads this repository into `~/.claude/skills/crashtest` and does one short test run. It is not signed, so Windows may warn you about an unknown publisher. The source is in [installer/](installer/Setup.cs).
-
-**Or tell Claude Code:**
+**Tell Claude Code:**
 
 ```
 Install Crashtest for me. Follow https://raw.githubusercontent.com/xpwh/crashtest/main/INSTALL.md
@@ -31,6 +29,8 @@ Install Crashtest for me. Follow https://raw.githubusercontent.com/xpwh/crashtes
 ```bash
 git clone https://github.com/xpwh/crashtest "$HOME/.claude/skills/crashtest"
 ```
+
+**Optional, for Windows:** if you prefer clicking, download [Crashtest-Setup.exe](https://github.com/xpwh/crashtest/releases/download/v0.1.0-beta/Crashtest-Setup.exe) and click Install. You do not need it, it does the same as the ways above. It downloads this repository into `~/.claude/skills/crashtest` and does one short test run. It is not signed, so Windows may warn you about an unknown publisher. The source is in [installer/](installer/Setup.cs).
 
 Start a new session and type `/crashtest`. It works in every project. Needs Node 22 and a browser.
 
