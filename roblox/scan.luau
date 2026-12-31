@@ -36,6 +36,8 @@ for index, item in game:GetDescendants() do
 			if string.find(line, "OnServerEvent", 1, true) or string.find(line, "OnServerInvoke", 1, true) then hit("remote", item, number, line) end
 			if string.match(line, ":GetAsync%(") or string.match(line, ":SetAsync%(") or string.match(line, ":UpdateAsync%(") then
 				if not string.find(near, "pcall", 1, true) then hit("datastore-ohne-pcall", item, number, line) end
+				if string.find(line, ".Name", 1, true) then hit("datastore-schluessel-name", item, number, line) end
+				if string.find(line, ":SetAsync(", 1, true) then hit("datastore-ueberschreibt", item, number, line) end
 			end
 			if string.match(line, "while%s+true%s+do") and not string.match(ahead, "[Ww]ait") then hit("schleife-ohne-wait", item, number, line) end
 			if string.match(" " .. line, "[^%w_.:]wait%(") or string.match(" " .. line, "[^%w_.:]spawn%(") or string.match(" " .. line, "[^%w_.:]delay%(") then hit("veraltet", item, number, line) end

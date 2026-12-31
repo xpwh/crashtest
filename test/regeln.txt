@@ -1,0 +1,4 @@
+# Regeln für beide Testseiten
+Münzen nie unter 0
+Totalausfall nie sichtbar
+Seite hat Inhalt = document.body !== null

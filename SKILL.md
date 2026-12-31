@@ -33,12 +33,13 @@ node "SKILL/scripts/web.mjs" <URL oder HTML-Datei> [Optionen]
 | `--seed 7` | Andere Zufallsfolge. Gleiche Zahl, gleiche Eingaben. |
 | `--start "<js>"` | Läuft nach jedem Laden, etwa um den Startknopf zu drücken oder sich mit einem Testkonto anzumelden. |
 | `--eigene-seite` | Erlaubt eine nicht lokale Adresse. Nur nach Bestätigung durch den Nutzer. |
+| `--regeln <datei>` | Spielregeln, die nie brechen dürfen, siehe unten. Ohne Angabe gilt `crashtest-regeln.txt` im aktuellen Ordner. |
 | `--browser brave` | Browser nach Name oder Pfad, sonst Chrome oder der erste gefundene. Frag nicht danach, aber nimm den, den der Nutzer nennt. Firefox und Verwandte (Mullvad, Zen) sind experimentell. Zephium und DuckDuckGo lassen sich nicht fernsteuern, dort springt ein Chromium-Browser ein: Sag das dem Nutzer. |
 | `--schreiben` | Lässt Schreibanfragen an fremde oder nicht lokale Server durch. Nur wenn der Nutzer sagt, dass es ein Testsystem ist. |
 
 Ohne `--schreiben` werden solche Anfragen blockiert. Das gilt auch für WebSockets, Worker und Formulare. Neue Tabs werden sofort geschlossen. Bei Firefox und Verwandten ist diese Sperre ungeprüft. Fehler, die nur daher kommen, zeigen das Verhalten bei Serverausfall. Der Lasttest läuft nur gegen lokale Server.
 
-Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 27 Tests:
+Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 32 Tests:
 
 | Name | Was passiert |
 |---|---|
@@ -51,6 +52,10 @@ Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 27 Te
 | `tabs` `dateien` | Ein zweiter Tab ändert oder löscht den Spielstand, leere, kaputte und riesige Dateien beim Hochladen |
 | `langsam` | 50 KB/s, Klicks vor dem Laden, Abbruch mitten im Laden |
 | `controller` `ton` `fenster` | Controller mitten im Spiel abziehen, Gerät ohne Tonausgang, Fenster auf 15 Größen zerren |
+| `werbeblocker` `rechte` | Werbung, Statistik und fremde Schriften sind gesperrt. Kamera, Mikrofon, Standort, Zwischenablage und Mitteilungen werden abgelehnt |
+| `kalender` | Silvester, 29. Februar, beide Zeitumstellungen, Monatsende und zwei Zeitzonen, in denen schon morgen oder noch gestern ist |
+| `update` | Der Server hat eine neue Version, während die alte noch offen ist |
+| `regeln` | Zufallsbedienung, nach jeder Aktion werden die eigenen Regeln geprüft |
 | `sprung` `zurueck` | Eine Minute, einen Tag und rückwärts durch die Zeit, Neuladen mitten im Laden |
 | `finger` `tastatur` `fremd` | Fünf Finger und Drehen, nur Tastatur, arabisches Gerät und doppelte Schrift |
 | `grafik` | WebGL-Kontext wird weggenommen |
@@ -58,7 +63,20 @@ Mehrere Browser arbeiten gleichzeitig, Messungen laufen danach allein. Die 27 Te
 
 Danach sieht der Tester den sichtbaren Text nach `undefined`, `NaN` und `[object Object]` durch.
 
-Das Skript kennt die Spielregeln nicht. Spiele deshalb die Kernabläufe selbst durch, mit dem Browser-Werkzeug, das dir zur Verfügung steht:
+### Eigene Regeln
+
+Das Skript kennt die Spielregeln nur, wenn sie jemand aufschreibt. Bei einem Spiel, Shop oder allem mit Punkten und Beständen: Lies den Code, schreibe die Regeln in `crashtest-regeln.txt` im Projektordner und zeige sie dem Nutzer. Eine Regel je Zeile, `#` leitet einen Kommentar ein:
+
+```
+Münzen nie unter 0
+Leben nie über 3
+Unbekannter Fehler nie sichtbar
+Inventar höchstens 20 = spiel.inventar.length <= 20
+```
+
+Die ersten Formen lesen die sichtbare Seite. Die Zahl muss direkt neben dem Wort stehen, wie bei „Münzen: 12“ oder „12 Münzen“. Hinter ` = ` steht JavaScript, das immer wahr sein muss. Es sieht nur globale Variablen, nichts aus Modulen. Eine Regel, deren Wert nie zu sehen war, macht den Test `offen`. Drückt das Spiel erst nach einem Startknopf los, brauchst du `--start`.
+
+Regeln ersetzen das Spielen nicht. Spiele deshalb die Kernabläufe selbst durch, mit dem Browser-Werkzeug, das dir zur Verfügung steht:
 
 - Pause, Neustart und Tod im falschen Moment, zwei Aktionen im selben Augenblick
 - Grenzwerte: null Leben, volles Inventar, höchster Level, negativer Kontostand

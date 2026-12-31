@@ -19,6 +19,8 @@ Jeder Treffer ist eine Lesestelle, kein Beweis. Lies den Code ringsum:
 | `geheimnis-beim-client` | Jeder Spieler kann den Schlüssel lesen. Kritisch. |
 | `geld-beim-client` | Ändert der Client Geld, das der Server übernimmt? |
 | `datastore-ohne-pcall`, `kauf`, `speichern-beim-verlassen` | Gehen Daten oder bezahlte Käufe verloren? Fehlt das Speichern beim Verlassen ganz, obwohl DataStores benutzt werden, ist das ein Fund. |
+| `datastore-schluessel-name` | Hängt der Schlüssel am Namen statt an der `UserId`? Nach einer Umbenennung ist der Spielstand weg. |
+| `datastore-ueberschreibt` | `SetAsync` schreibt blind drüber. Was passiert, wenn das Laden vorher gescheitert ist oder zwei Server gleichzeitig speichern? |
 | `server-wartet-auf-client` | Ein Spieler kann den Server mit `InvokeClient` hängen lassen. |
 | `beruehrung` | Fehlt die Sperre gegen mehrfaches Auslösen? |
 | `schleife-ohne-wait`, `veraltet` | Friert es ein, gibt es einen modernen Ersatz? |
@@ -43,14 +45,22 @@ Starte mit `start_stop_play` und warte, bis der Charakter steht. Vor und nach je
 | 16 | Werkzeuge | `werkzeuge.luau` | Server | Werkzeuge verschwinden oder werden mehr, `doppeltInDerHand` größer als 0 |
 | 17 | Sturz ins Leere | `leere.luau` | Server | `lebtWieder` ist falsch, `werte` ändern sich ungewollt |
 | 18 | Lange Texte | `langetexte.luau` | Client | Einträge in `funde`: Übersetzungen und große Zahlen passen nicht |
+| 19 | Speicher-Ausfall | `speicher.luau` | Server | `charakterDa` oder `lebtWieder` ist falsch, `verschwunden` ist nicht leer, `meldungenJeAbschnitt` hört nicht auf |
+| 20 | Sitze | `sitze.luau` | Server | Einträge in `funde`, `lebtNachTodImSitz` ist falsch, `tempo` ist danach anders |
+| 21 | Kleine und große Avatare | `groessen.luau` | Server | Einträge in `funde`: steckt fest oder fällt durch |
+| 22 | Weite Sprünge | `weite.luau` | Server | `gestuerzt` größer als 0, lange `ladepause`, neue Fehler beim Client |
+| 23 | Erdbeben | `erdbeben.luau` | Server | Wichtiges in `verschwunden` oder `weitWeg`, `nachher` erholt sich nicht |
 
-Die Skripte 14 bis 18 sind neu und liefen noch nirgends. Meldet eines einen Fehler im eigenen Code, behebe ihn und trage ihn nicht als Fund ein.
+Die Skripte 14 bis 26 sind neu und liefen noch nirgends. Meldet eines einen Fehler im eigenen Code, behebe ihn und trage ihn nicht als Fund ein.
 
 Dazu, was nur du kannst:
 
 - **Zu 3:** Kreise ein auffälliges Remote mit `NUR` ein. Ein Fehler im Zeitfenster `von` bis `bis` gehört wahrscheinlich dazu, der Stacktrace entscheidet. Schicke danach passende, aber gelogene Werte, die du aus dem Code kennst: gültiger Gegenstand mit Preis 0, Ziel am anderen Ende der Karte.
 - **Zu 4:** Ohne Wettbewerb zwischen Spielern sind Tempo und Fliegen höchstens `niedrig`. Geld aus der Ferne einsammeln ist es nicht.
 - **Zu 6:** Trage in `VORLAGE` den echten Gegner des Spiels ein und wiederhole den Lauf.
+- **Zu 19:** Das Skript braucht den ausgeschalteten API-Zugriff aus Abschnitt 1. Sieh mit `screen_capture` nach, ob das Spiel dem Spieler den Ausfall überhaupt sagt. Die wichtigste Frage beantwortet nur der Code: Merkt sich das Spiel, dass das Laden gescheitert ist, und speichert dann nicht? Sonst überschreibt es beim Verlassen den echten Fortschritt mit Startwerten, und das ist `kritisch`. Langsame Antworten kann das Skript nicht erzeugen. Setze dafür in einer Testkopie `task.wait(10)` vor das Laden und spiele in dieser Zeit: kaufen, sterben, gehen.
+- **Zu 21:** Größe 0,6 und 1,6 sind absichtlich extrem. Lässt das Spiel nur eine feste Größe zu, zählt allein Größe 1.
+- **Zu 23:** Zerstörbares darf wegfliegen. Ein Fund ist es, wenn das Spiel danach nicht mehr weitergeht.
 - **8. Knöpfe:** Jedes Menü öffnen, jeden Knopf mit `user_mouse_input` schnell mehrfach drücken, mehrere Menüs zugleich. `oberflaeche.luau` bei jedem offenen Menü.
 - **9. Falscher Moment:** Sterben während Kauf, Kampf, Teleport und Dialog.
 - **10. Handy:** Skill `rbx-device-simulator-lua` laden, kleines Handy im Querformat, Schritt 7 und 8 wiederholen.
@@ -60,6 +70,16 @@ Dazu, was nur du kannst:
 Sieh nach jedem Schritt in `get_console_output` und halte Sichtbares mit `screen_capture` fest. Beende danach den Playtest.
 
 **13. Mehrspieler:** `mehrspieler.luau` läuft im Edit-Datamodel, ohne offenen Playtest. Es startet vier Spieler, stapelt sie, lässt alle gleichzeitig sterben und wirft die Hälfte raus. Es legt dafür kurz das Skript `CrashtestMehrspieler` in ServerScriptService an. Prüfe hinterher, dass es weg ist.
+
+Diese Tests laufen ebenfalls im Edit-Datamodel ohne offenen Playtest. 25 und 26 legen kurz `CrashtestVerlassen` und `CrashtestSpaet` in ServerScriptService an, auch die müssen hinterher weg sein.
+
+| Nr. | Test | Skript | Schlecht ist |
+|---|---|---|---|
+| 24 | Fehlende Dateien | `dateien.luau` | Einträge in `kaputt`: gelöschte, gesperrte oder nicht freigegebene Bilder, Töne, Meshes und Animationen. `TimedOut` wiederholst du erst. |
+| 25 | Verlassen im falschen Moment | `verlassen.luau` | `fehler` oder `uebrig` bei einem Moment: Der Server rechnet mit jemandem, der weg ist |
+| 26 | Später Einstieg | `spaet.luau` | `fehltDemZweiten`, `zweiterStehtNach` fehlt oder ist viel länger als beim ersten |
+
+**Zu 25:** Das Skript kennt Kauf, Tausch und Rundenstart des Spiels nicht. Suche die Serverfunktion dafür im Code und trage ihren Aufruf in `EIGENER_MOMENT` ein, etwa `require(game.ServerScriptService.Shop).kaufen(player, "Schwert")`. Wiederhole den Lauf für jede. Prüfe danach im Code: Ist das Geld weg und der Gegenstand nie angekommen? Hat beim Tausch einer beides und der andere nichts? Wartet die Runde ewig auf den, der fehlt? Bleibt `EIGENER_MOMENT` leer, trage diesen Teil als `offen` ein.
 
 ## 3. Ergebnis
 
@@ -71,6 +91,6 @@ Lege `crashtest-bericht/lauf-N/ergebnis.json` an, N ist die nächste freie Zahl:
   "werte": [{ "name": "Gegner bis zum Einbruch", "wert": "200" }], "funde": [] }
 ```
 
-Trage den Scan und alle 18 Tests unter `tests` ein, ausgelassene als `offen`. Volle Server mit echten Spielern bleiben immer `offen`.
+Trage den Scan und alle 26 Tests unter `tests` ein, ausgelassene als `offen`. Volle Server mit echten Spielern bleiben immer `offen`.
 
 Weiter mit Abschnitt 3 der [SKILL.md](../SKILL.md).
